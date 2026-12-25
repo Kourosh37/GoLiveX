@@ -19,6 +19,7 @@ jobs:
           check-latest: true
           cache: false
       - run: go test ./... && go vet ./...
+      - run: python3 -B -m unittest discover -s cmd/glx/remote
       - run: scripts/build.sh "$GITHUB_REF_NAME"
       - run: dist/glx-linux-amd64 version
       - name: Publish binaries and checksums
