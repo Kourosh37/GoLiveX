@@ -25,9 +25,12 @@
     <use href="#layer" y="58" fill="#103650" stroke="#3474a1"/>
     <use href="#layer" y="29" fill="#124b61" stroke="#3da8b5"/>
     <use href="#layer" fill="#176677" stroke="#62f3cf"/>
-    <path d="M-237 58Q-205 -29 -146 14T-31 6" fill="none" stroke="#62f3cf" stroke-dasharray="6 10" stroke-linecap="round"/>
-    <path d="M-50 -29 113 -96 42 46 14 -6Z" fill="#91ffe3" stroke="#91ffe3"/>
-    <path d="M14 -6 113 -96 4 25Z" fill="#30c7b1"/>
-    <path d="M4 25 14 -6 25 15Z" fill="#179991"/>
+  </g>
+  <g>
+    <path d="M711 191 C742 123 841 157 826 101 C816 64 765 100 796 126 C829 154 904 125 950 109" fill="none" stroke="#62f3cf" stroke-width="3" stroke-dasharray="6 10" stroke-linecap="round"/>
+    <path d="M904 79 1112 34 1046 157 998 121 971 132 965 102Z" fill="#30c7b1"/>
+    <path d="M971 132 984 110 998 121Z" fill="#179991"/>
+    <path d="M904 79 1112 34 965 102Z" fill="#baffee"/>
+    <path d="M984 110 1112 34 1046 157Z" fill="#62f3cf"/>
   </g>
 </svg>
