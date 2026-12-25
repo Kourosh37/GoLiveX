@@ -55,9 +55,12 @@ glx doctor               # Check local prerequisites and service directories
 glx doctor --remote      # Inspect the configured Linux server over SSH
 glx version              # Show the local version, OS and architecture
 glx update               # Check GitHub and install a newer stable release
+glx uninstall   # Confirm removal of the user installation
 ```
 
 **Offline by default.** No telemetry, background requests or update reminders. After installation, only an explicit update contacts GitHub. Checksums rely on the same trusted release as the binaries.
+
+Installers and updates show download progress in interactive terminals. For unattended removal use `glx uninstall --yes`. Project files stay intact. Linux and macOS keep the shared `~/.local/bin` PATH entry. Windows schedules removal of the executable and its dedicated user PATH entry on exit. Reopen your terminal afterward.
 
 ### Project configuration
 
@@ -97,8 +100,8 @@ From a clean, reviewed main branch, push a new stable version tag. Use a unique 
 
 ```sh
 git push origin main
-git tag -a v0.2.0 -m "GoLiveX v0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.1 -m "GoLiveX v0.2.1"
+git push origin v0.2.1
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
