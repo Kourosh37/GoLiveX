@@ -21,7 +21,7 @@
 
 ## Project status
 
-GoLiveX v0.3 prepares Ubuntu hosts and manages Caddy over SSH. Deployment is on the roadmap.
+GoLiveX v0.4 runs [local CI](docs/local-ci.md) with Docker, prepares Ubuntu hosts and manages Caddy over SSH. Deployment is on the roadmap.
 
 ## Install
 
@@ -47,6 +47,8 @@ The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
 
 ```sh
 glx help                 # Explore the CLI
+glx ci init              # Generate glx-ci.yaml in a project
+glx ci                   # Run all configured checks in Docker
 glx init                 # Create golivex.yaml interactively
 glx config validate      # Check the schema without contacting a server
 glx config show          # Print normalized YAML
@@ -58,9 +60,13 @@ glx update               # Check GitHub and install a newer stable release
 glx uninstall            # Confirm removal of the user installation
 ```
 
-**Offline by default.** No telemetry, background requests or update reminders. After installation, only an explicit update contacts GitHub. Checksums rely on the same trusted release as the binaries.
+**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI may download images and dependencies. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
 
 Installers and updates show download progress in interactive terminals. For unattended removal use `glx uninstall --yes`. Project files stay intact. Linux and macOS keep the shared `~/.local/bin` PATH entry. Windows schedules removal of the executable and its dedicated user PATH entry on exit. Reopen your terminal afterward.
+
+### Local CI
+
+Run `glx ci init` from a trusted checkout, review the generated pipeline, then try `glx ci --dry-run` and `glx ci`. No server configuration is required. This repository includes a [working pipeline](glx-ci.yaml). See the [CI guide](docs/local-ci.md) for multi-project runs, offline mode, caching, retries and logs.
 
 ### Project configuration
 
@@ -139,8 +145,8 @@ From a clean, reviewed main branch, push a new stable version tag. Use a unique 
 
 ```sh
 git push origin main
-git tag -a v0.3.0 -m "GoLiveX v0.3.0"
-git push origin v0.3.0
+git tag -a v0.4.0 -m "GoLiveX v0.4.0"
+git push origin v0.4.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
