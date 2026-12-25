@@ -190,6 +190,8 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
+Next milestone · [v0.5.0 deployment plan and developer handoff](docs/deployment-handoff.md)
+
 - [ ] **First deployment** — local builds and Compose health checks.
 - [x] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
 - [ ] **Release management** — incremental transfers, deployment locks and rollback to compatible releases.
