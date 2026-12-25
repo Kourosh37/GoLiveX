@@ -54,6 +54,7 @@ func initialize(ctx context.Context, file string) error {
 	if err = run(input("Project group", &c.Name).Validate(simple),
 		input("SSH host", &c.Server.Host).Validate(checkHost),
 		input("SSH username", &c.Server.User).Validate(simple),
+		input("SSH key path (optional, blank for default keys or agent)", &c.Server.Identity),
 		input("SSH port", &port).Validate(func(s string) error {
 			n, e := strconv.Atoi(s)
 			if e != nil || n < 1 || n > 65535 {

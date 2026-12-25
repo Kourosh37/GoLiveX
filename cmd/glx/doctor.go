@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -47,10 +46,6 @@ docker compose version
 docker info --format 'Engine {{.ServerVersion}}'
 `
 
-func sshArgs(c config) []string {
-	return []string{"-F", "none", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=8", "-p", strconv.Itoa(c.Server.Port), "-l", c.Server.User, "--", c.Server.Host, diagnostics}
-}
-
 func doctor(ctx context.Context, file string, remote bool) error {
 	c, configErr := load(file)
 	if remote && configErr != nil {
@@ -64,7 +59,15 @@ func doctor(ctx context.Context, file string, remote bool) error {
 	}}}
 	if remote {
 		tests = append(tests, check{"SSH · " + c.Server.Host, func() (string, error) {
-			out, err := probe(ctx, "ssh", sshArgs(c)...)
+			args, err := sshArgs(c, file, false)
+			if err != nil {
+				return "", err
+			}
+			script := diagnostics
+			if c.Server.User != "root" {
+				script = "sudo -n sh -c '" + strings.ReplaceAll(script, "'", "'\"'\"'") + "'"
+			}
+			out, err := probe(ctx, "ssh", append(args, script)...)
 			if err != nil {
 				return "", fmt.Errorf("%s (%w) — check known_hosts, SSH keys and Docker permissions", out, err)
 			}

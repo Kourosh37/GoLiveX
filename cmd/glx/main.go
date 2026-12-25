@@ -45,6 +45,7 @@ func root(ctx context.Context) *cobra.Command {
 	}), command("edit", "Edit a copy and save only valid changes", "config edit", func() error { return edit(ctx, file) }))
 	d := command("doctor", "Check local tools or inspect a trusted SSH server", "doctor\n  glx doctor --remote", func() error { return doctor(ctx, file, remote) })
 	d.Flags().BoolVar(&remote, "remote", false, "Connect to the configured Linux server using SSH")
+	addRemoteCommands(r, ctx, &file)
 	r.AddCommand(cfg, d, uninstallCommand(ctx), command("init", "Create a configuration interactively", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
 		command("version", "Show the installed version offline", "version", func() error {
 			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)

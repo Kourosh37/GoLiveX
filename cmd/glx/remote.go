@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+//go:embed remote/host.py
+var hostScript string
+
+func sshArgs(c config, file string, interactive bool) ([]string, error) {
+	args := []string{"-F", "none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-p", strconv.Itoa(c.Server.Port), "-l", c.Server.User}
+	if interactive {
+		args = append(args, "-t")
+	} else {
+		args = append(args, "-T", "-o", "BatchMode=yes")
+	}
+	if key := c.Server.Identity; key != "" {
+		if strings.HasPrefix(key, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			key = filepath.Join(home, key[2:])
+		} else if !filepath.IsAbs(key) {
+			key = filepath.Join(filepath.Dir(file), key)
+		}
+		info, err := os.Stat(key)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("server.identity must be a regular file")
+		}
+		args = append(args, "-i", key, "-o", "IdentitiesOnly=yes")
+	}
+	return append(args, "--", c.Server.Host), nil
+}
+
+type request struct {
+	Action, Domain, Timezone, Swap string
+	Docker, Rotation               bool
+	Dirs, Approved                 []string
+}
+
+func makeRequest(c config, action string) request {
+	opts := c.Server.Setup
+	r := request{Action: action, Domain: c.Proxy.Domain, Timezone: opts.Timezone, Swap: opts.Swap, Docker: opts.Docker == nil || *opts.Docker, Rotation: opts.LogRotation == nil || *opts.LogRotation}
+	if r.Timezone == "" {
+		r.Timezone = "UTC"
+	}
+	if r.Swap == "" {
+		r.Swap = "auto"
+	}
+	for _, p := range c.Projects {
+		r.Dirs = append(r.Dirs, p.Remote)
+	}
+	sort.Strings(r.Dirs)
+	return r
+}
+
+func executeHost(ctx context.Context, args []string, user string, req request, w io.Writer) error {
+	data, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	run := "python3 -I -"
+	if user != "root" {
+		run = "sudo -n " + run
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", append(args, run)...)
+	cmd.Stdin = io.MultiReader(strings.NewReader(hostScript), strings.NewReader("\nmain('"+base64.StdEncoding.EncodeToString(data)+"')\n"))
+	cmd.Stdout = w
+	cmd.Stderr = os.Stderr
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s failed on %s (%w) — check SSH trust, Python 3 and sudo -n", req.Action, args[len(args)-1], err)
+	}
+	return nil
+}
+
+func runRemote(ctx context.Context, file, action string, dry, yes bool) error {
+	c, err := load(file)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(action, "proxy ") && c.Proxy.Type != "caddy" {
+		return errors.New("configure proxy.type: caddy first")
+	}
+	args, err := sshArgs(c, file, action == "ssh")
+	if err != nil {
+		return err
+	}
+	if action == "ssh" {
+		cmd := exec.CommandContext(ctx, "ssh", args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return cmd.Run()
+	}
+	req := makeRequest(c, action)
+	fmt.Printf("GoLiveX · %s · %s@%s:%d\n", action, c.Server.User, c.Server.Host, c.Server.Port)
+	if action != "setup" {
+		return executeHost(ctx, args, c.Server.User, req, os.Stdout)
+	}
+	var buf bytes.Buffer
+	if err := executeHost(ctx, args, c.Server.User, req, &buf); err != nil {
+		return err
+	}
+	var plan struct {
+		System string
+		Steps  []string
+	}
+	if err := json.Unmarshal(buf.Bytes(), &plan); err != nil || plan.System == "" || plan.Steps == nil {
+		return errors.New("invalid inspection report")
+	}
+	fmt.Println(plan.System)
+	for _, step := range plan.Steps {
+		fmt.Println("  +", step)
+	}
+	if len(plan.Steps) == 0 {
+		fmt.Println("✓ Server ready · No changes")
+		return nil
+	}
+	if dry {
+		fmt.Println("Dry run · No changes applied")
+		return nil
+	}
+	if !yes {
+		fmt.Printf("Apply %d changes to %s? [y/N] ", len(plan.Steps), c.Server.Host)
+		ch := make(chan string, 1)
+		go func() {
+			s, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			ch <- strings.ToLower(strings.TrimSpace(s))
+		}()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case s := <-ch:
+			if s != "yes" && s != "y" {
+				fmt.Println("Cancelled")
+				return nil
+			}
+		}
+	}
+	req.Action = "apply"
+	req.Approved = plan.Steps
+	return executeHost(ctx, args, c.Server.User, req, os.Stdout)
+}
+
+func addRemoteCommands(root *cobra.Command, ctx context.Context, file *string) {
+	var dry, yes bool
+	setup := command("setup", "Inspect and prepare an Ubuntu host", "setup --dry-run\n  glx setup", func() error { return runRemote(ctx, *file, "setup", dry, yes) })
+	setup.Flags().BoolVar(&dry, "dry-run", false, "Inspect and print planned changes only")
+	setup.Flags().BoolVarP(&yes, "yes", "y", false, "Apply the displayed plan without prompting")
+	setup.MarkFlagsMutuallyExclusive("yes", "dry-run")
+	root.AddCommand(setup)
+	for _, group := range []struct {
+		name, desc string
+		actions    [][2]string
+	}{
+		{"server", "Inspect or connect to a server", [][2]string{{"info", "Show platform and capacity"}, {"status", "Show utilization and container health"}, {"security", "Audit host settings without changing them"}, {"ssh", "Open an interactive SSH shell"}}},
+		{"proxy", "Manage the Caddy proxy", [][2]string{{"status", "Show Caddy service state"}, {"logs", "Show the last 100 log lines"}, {"validate", "Validate the mounted Caddyfile"}, {"reload", "Validate and gracefully reload Caddy"}}},
+	} {
+		parent := command(group.name, group.desc, group.name+" status", nil)
+		for _, item := range group.actions {
+			example := group.name + " " + item[0]
+			action := item[0]
+			if group.name == "proxy" {
+				action = example
+			}
+			parent.AddCommand(command(item[0], item[1], example, func() error { return runRemote(ctx, *file, action, false, false) }))
+		}
+		root.AddCommand(parent)
+	}
+}

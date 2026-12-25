@@ -10,7 +10,16 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
+	_ "time/tzdata"
 )
+
+type setupOptions struct {
+	Timezone    string `yaml:"timezone,omitempty"`
+	Swap        string `yaml:"swap,omitempty"`
+	Docker      *bool  `yaml:"docker,omitempty"`
+	LogRotation *bool  `yaml:"log_rotation,omitempty"`
+}
 
 type config struct {
 	Version int
@@ -18,6 +27,8 @@ type config struct {
 	Server  struct {
 		Host, User string
 		Port       int
+		Identity   string       `yaml:"identity,omitempty"`
+		Setup      setupOptions `yaml:"setup,omitempty"`
 	}
 	Proxy struct {
 		Type   string
@@ -55,6 +66,12 @@ func (c config) validate() error {
 		return errors.New("server.user: enter an SSH username such as deploy")
 	case c.Server.Port < 1 || c.Server.Port > 65535:
 		return errors.New("server.port: use 1–65535")
+	case strings.ContainsAny(c.Server.Identity, "\x00\r\n%") || strings.Contains(c.Server.Identity, "${"):
+		return errors.New("server.identity: use a local key path without SSH expansion tokens")
+	case c.Server.Setup.Swap != "" && c.Server.Setup.Swap != "auto" && c.Server.Setup.Swap != "off":
+		return errors.New("server.setup.swap: choose auto or off")
+	case strings.HasPrefix(c.Server.Setup.Timezone, "/") || strings.Contains(c.Server.Setup.Timezone, ".."):
+		return errors.New("server.setup.timezone: use a timezone such as Asia/Tehran")
 	case c.Proxy.Type == "caddy":
 		if !hostname(c.Proxy.Domain) || !strings.Contains(c.Proxy.Domain, ".") {
 			return errors.New("proxy.domain: use a domain such as app.example.com")
@@ -66,6 +83,11 @@ func (c config) validate() error {
 		return errors.New("proxy.type: choose caddy or none")
 	case c.Proxy.Domain != "" || c.Proxy.HTTPS != "":
 		return errors.New("proxy: remove domain and https when type is none")
+	}
+	if zone := c.Server.Setup.Timezone; zone != "" {
+		if _, err := time.LoadLocation(zone); err != nil || zone == "Local" {
+			return errors.New("server.setup.timezone: unknown IANA timezone")
+		}
 	}
 	if len(c.Projects) == 0 {
 		return errors.New("projects: add at least one project")

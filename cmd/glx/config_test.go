@@ -97,7 +97,7 @@ func TestRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(ssh + ".args")
-	for _, s := range []string{"StrictHostKeyChecking=yes", "BatchMode=yes", "ForwardAgent=no", "--\nlocalhost\n", diagnostics} {
+	for _, s := range []string{"StrictHostKeyChecking=yes", "BatchMode=yes", "ForwardAgent=no", "UpdateHostKeys=no", "--\nlocalhost\nsudo -n sh -c", "docker info --format", "docker compose version"} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("missing %s", s)
 		}
