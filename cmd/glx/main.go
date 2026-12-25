@@ -1,27 +1,67 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"github.com/spf13/cobra"
 	"os"
+	"os/signal"
 	"runtime"
 )
 
 var version = "dev"
 
-func main() {
-	if len(os.Args) == 2 {
-		switch os.Args[1] {
-		case "version":
-			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-			return
-		case "update":
-			if err := update(); err != nil {
-				fmt.Fprintln(os.Stderr, "Update failed:", err)
-				os.Exit(1)
-			}
-			return
-		}
+func command(use, short, example string, run func() error) *cobra.Command {
+	c := &cobra.Command{Use: use, Short: short, Example: "  glx " + example, Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true}
+	c.RunE = func(cmd *cobra.Command, args []string) error { return cmd.Help() }
+	if run != nil {
+		c.RunE = func(*cobra.Command, []string) error { return run() }
 	}
-	fmt.Fprintln(os.Stderr, "Usage: glx version | glx update")
-	os.Exit(2)
+	return c
+}
+func root(ctx context.Context) *cobra.Command {
+	var file string
+	var remote bool
+	r := command("glx", "GoLiveX · Project and server tools", "init\n  glx doctor", nil)
+	r.CompletionOptions.DisableDefaultCmd = true
+	r.PersistentFlags().StringVarP(&file, "config", "c", "golivex.yaml", "Configuration file")
+	cfg := command("config", "Manage project configuration", "config validate", nil)
+	cfg.AddCommand(command("validate", "Check the YAML schema and project settings", "config validate", func() error {
+		_, err := load(file)
+		if err == nil {
+			fmt.Println("✓ Valid configuration ·", file)
+		}
+		return err
+	}), command("show", "Print validated YAML", "config show -c staging.yaml", func() error {
+		c, err := load(file)
+		if err != nil {
+			return err
+		}
+		b, err := encode(c)
+		if err == nil {
+			_, err = os.Stdout.Write(b)
+		}
+		return err
+	}), command("edit", "Edit a copy and save only valid changes", "config edit", func() error { return edit(ctx, file) }))
+	d := command("doctor", "Check local tools or inspect a trusted SSH server", "doctor\n  glx doctor --remote", func() error { return doctor(ctx, file, remote) })
+	d.Flags().BoolVar(&remote, "remote", false, "Connect to the configured Linux server using SSH")
+	r.AddCommand(cfg, d, command("init", "Create a configuration interactively", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
+		command("version", "Show the installed version offline", "version", func() error {
+			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+			return nil
+		}), command("update", "Download a newer stable GitHub release", "update", func() error { return update(ctx) }))
+	return r
+}
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err := root(ctx).ExecuteContext(ctx)
+	if ctx.Err() != nil {
+		fmt.Fprintln(os.Stderr, "Cancelled")
+		os.Exit(130)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗", err)
+		os.Exit(1)
+	}
 }

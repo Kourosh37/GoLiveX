@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -42,7 +43,7 @@ func TestInstall(t *testing.T) {
 			if err := os.WriteFile(path, []byte("old"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			err := install(server.Client(), server.URL+"/", "glx-test", path)
+			err := install(context.Background(), server.Client(), server.URL+"/", "glx-test", path)
 			want := "old"
 			if payload == "new" {
 				want = "new"

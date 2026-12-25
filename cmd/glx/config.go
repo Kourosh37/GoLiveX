@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"go.yaml.in/yaml/v3"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"strings"
+)
+
+type config struct {
+	Version int
+	Name    string
+	Server  struct {
+		Host, User string
+		Port       int
+	}
+	Proxy struct {
+		Type   string
+		Domain string `yaml:"domain,omitempty"`
+		HTTPS  string `yaml:"https,omitempty"`
+	}
+	Projects map[string]project
+}
+type project struct{ Path, Remote string }
+
+var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+var remoteDir = regexp.MustCompile(`^/opt/[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func hostname(s string) bool {
+	if len(s) > 253 {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if !dnsLabel.MatchString(part) {
+			return false
+		}
+	}
+	return strings.Trim(s, "0123456789.") != ""
+}
+func (c config) validate() error {
+	switch {
+	case c.Version != 1:
+		return errors.New("version: set schema version to 1")
+	case !label.MatchString(c.Name):
+		return errors.New("name: use 1–63 letters, digits, _ or -, starting with a letter or digit")
+	case net.ParseIP(c.Server.Host) == nil && !hostname(c.Server.Host):
+		return errors.New("server.host: enter an IP or hostname without a port")
+	case !label.MatchString(c.Server.User):
+		return errors.New("server.user: enter an SSH username such as deploy")
+	case c.Server.Port < 1 || c.Server.Port > 65535:
+		return errors.New("server.port: use 1–65535")
+	case c.Proxy.Type == "caddy":
+		if !hostname(c.Proxy.Domain) || !strings.Contains(c.Proxy.Domain, ".") {
+			return errors.New("proxy.domain: use a domain such as app.example.com")
+		}
+		if c.Proxy.HTTPS != "auto" {
+			return errors.New("proxy.https: use auto")
+		}
+	case c.Proxy.Type != "none":
+		return errors.New("proxy.type: choose caddy or none")
+	case c.Proxy.Domain != "" || c.Proxy.HTTPS != "":
+		return errors.New("proxy: remove domain and https when type is none")
+	}
+	if len(c.Projects) == 0 {
+		return errors.New("projects: add at least one project")
+	}
+	seen := map[string]bool{}
+	for name, p := range c.Projects {
+		if !label.MatchString(name) {
+			return fmt.Errorf("projects.%q: use a simple project name like backend", name)
+		}
+		if strings.TrimSpace(p.Path) == "" || strings.ContainsAny(p.Path, "\r\n\x00") {
+			return fmt.Errorf("projects.%s.path: provide a local directory", name)
+		}
+		if !remoteDir.MatchString(p.Remote) || p.Remote == "/opt/caddy" || seen[p.Remote] {
+			return fmt.Errorf("projects.%s.remote: choose a unique /opt/<directory> other than /opt/caddy", name)
+		}
+		seen[p.Remote] = true
+	}
+	return nil
+}
+
+func load(file string) (config, error) {
+	var c config
+	f, err := os.Open(file)
+	if err != nil {
+		return c, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return c, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return c, errors.New("expected a regular YAML file up to 1 MiB")
+	}
+	dec := yaml.NewDecoder(io.LimitReader(f, 1<<20))
+	dec.KnownFields(true)
+	if err = dec.Decode(&c); err != nil {
+		if errors.Is(err, io.EOF) {
+			return c, errors.New("empty configuration")
+		}
+		return c, err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return c, errors.New("use exactly one YAML document")
+	}
+	return c, c.validate()
+}
+
+func encode(c config) ([]byte, error) {
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if err := enc.Encode(c); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), enc.Close()
+}
+func create(file string, c config) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	data, err := encode(c)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		os.Remove(file)
+	}
+	return err
+}
+func checkHost(s string) error {
+	if net.ParseIP(s) == nil && !hostname(s) {
+		return errors.New("Enter a hostname or IP without a port")
+	}
+	return nil
+}

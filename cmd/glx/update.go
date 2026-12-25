@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -35,8 +36,12 @@ func newer(tag, current string) (bool, error) {
 	return false, nil
 }
 
-func fetch(client *http.Client, url string, dst io.Writer, limit int64) error {
-	resp, err := client.Get(url)
+func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -54,7 +59,7 @@ func fetch(client *http.Client, url string, dst io.Writer, limit int64) error {
 	return nil
 }
 
-func update() error {
+func update(ctx context.Context) error {
 	if version == "dev" {
 		return fmt.Errorf("install a release build first")
 	}
@@ -74,7 +79,7 @@ func update() error {
 	}}
 	fmt.Println("Checking GitHub Releases…")
 	var buf bytes.Buffer
-	if err := fetch(client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20); err != nil {
+	if err := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20); err != nil {
 		return err
 	}
 	var release struct {
@@ -97,16 +102,16 @@ func update() error {
 	}
 	fmt.Printf("Downloading %s → %s…\n", version, release.Tag)
 	base := "https://github.com/" + repo + "/releases/download/" + release.Tag + "/"
-	if err := install(client, base, name, path); err != nil {
+	if err := install(ctx, client, base, name, path); err != nil {
 		return err
 	}
 	fmt.Println("Installed GoLiveX", release.Tag)
 	return nil
 }
 
-func install(client *http.Client, base, name, path string) error {
+func install(ctx context.Context, client *http.Client, base, name, path string) error {
 	var manifest bytes.Buffer
-	if err := fetch(client, base+"SHA256SUMS", &manifest, 16384); err != nil {
+	if err := fetch(ctx, client, base+"SHA256SUMS", &manifest, 16384); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".glx-*")
@@ -115,7 +120,7 @@ func install(client *http.Client, base, name, path string) error {
 	}
 	defer os.Remove(tmp.Name())
 	hash := sha256.New()
-	err = fetch(client, base+name, io.MultiWriter(tmp, hash), 64<<20)
+	err = fetch(ctx, client, base+name, io.MultiWriter(tmp, hash), 64<<20)
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -132,6 +137,9 @@ func install(client *http.Client, base, name, path string) error {
 		return err
 	}
 	if err = os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if runtime.GOOS != "windows" {
