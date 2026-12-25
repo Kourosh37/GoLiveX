@@ -1,0 +1,153 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const repo = "Kourosh37/GoLiveX"
+
+var stable = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+func newer(tag, current string) (bool, error) {
+	a, b := stable.FindStringSubmatch(tag), stable.FindStringSubmatch(current)
+	if a == nil || b == nil {
+		return false, fmt.Errorf("expected stable release versions, got %q and %q", tag, current)
+	}
+	for i := 1; i <= 3; i++ {
+		if len(a[i]) != len(b[i]) {
+			return len(a[i]) > len(b[i]), nil
+		}
+		if a[i] != b[i] {
+			return a[i] > b[i], nil
+		}
+	}
+	return false, nil
+}
+
+func fetch(client *http.Client, url string, dst io.Writer, limit int64) error {
+	resp, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub returned %s for %s", resp.Status, url)
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if n == 0 || n > limit {
+		return fmt.Errorf("invalid download size for %s", url)
+	}
+	return nil
+}
+
+func update() error {
+	if version == "dev" {
+		return fmt.Errorf("install a release build first")
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || len(via) > 5 {
+			return fmt.Errorf("refused redirect")
+		}
+		return nil
+	}}
+	fmt.Println("Checking GitHub Releases…")
+	var buf bytes.Buffer
+	if err := fetch(client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20); err != nil {
+		return err
+	}
+	var release struct {
+		Tag string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &release); err != nil {
+		return err
+	}
+	ok, err := newer(release.Tag, version)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Println("Already up to date:", version)
+		return nil
+	}
+	name := "glx-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	fmt.Printf("Downloading %s → %s…\n", version, release.Tag)
+	base := "https://github.com/" + repo + "/releases/download/" + release.Tag + "/"
+	if err := install(client, base, name, path); err != nil {
+		return err
+	}
+	fmt.Println("Installed GoLiveX", release.Tag)
+	return nil
+}
+
+func install(client *http.Client, base, name, path string) error {
+	var manifest bytes.Buffer
+	if err := fetch(client, base+"SHA256SUMS", &manifest, 16384); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".glx-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	hash := sha256.New()
+	err = fetch(client, base+name, io.MultiWriter(tmp, hash), 64<<20)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	line := fmt.Sprintf("%x  %s", hash.Sum(nil), name)
+	if !strings.Contains("\n"+manifest.String()+"\n", "\n"+line+"\n") {
+		return fmt.Errorf("SHA-256 verification failed")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		return os.Rename(tmp.Name(), path)
+	}
+	// Windows permits renaming a running executable, but not replacing it directly.
+	backup := tmp.Name() + ".old"
+	if err = os.Rename(path, backup); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		if rollback := os.Rename(backup, path); rollback != nil {
+			return fmt.Errorf("%w; restore %s manually: %v", err, backup, rollback)
+		}
+		return err
+	}
+	os.Remove(backup)
+	return nil
+}
