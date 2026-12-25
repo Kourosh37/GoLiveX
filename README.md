@@ -38,7 +38,7 @@ Open a new terminal or run `export PATH="$HOME/.local/bin:$PATH"` in Bash or Zsh
 **Windows · PowerShell**
 
 ```powershell
-irm https://github.com/Kourosh37/GoLiveX/releases/latest/download/install.ps1 | iex
+iex ([Net.WebClient]::new().DownloadString("https://github.com/Kourosh37/GoLiveX/releases/latest/download/install.ps1"))
 ```
 
 The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
