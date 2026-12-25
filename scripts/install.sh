@@ -19,21 +19,28 @@ install_glx() (
   tmp=$(mktemp -d "$bin/.glx.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"
-  for asset in SHA256SUMS "$name"; do
-    curl -fsSL --proto '=https' --max-time 120 "$base/$asset" -o "$asset"
-  done
+  echo "GoLiveX · Installing for $os/$arch"
+  echo "Fetching release checksums…"
+  curl -fsSL --proto '=https' --max-time 120 "$base/SHA256SUMS" -o SHA256SUMS
+  echo "Downloading $name…"
+  progress=-sS
+  if [ -t 2 ]; then progress=--progress-bar; fi
+  bytes=$(curl -fL "$progress" --proto '=https' --max-time 120 "$base/$name" -o "$name" -w '%{size_download}')
+  awk -v bytes="$bytes" 'BEGIN { printf "Downloaded %.2f MiB\n", bytes / 1048576 }'
   if command -v sha256sum >/dev/null; then
     digest=$(sha256sum "$name")
   else
     digest=$(shasum -a 256 "$name")
   fi
   grep -Fx "$digest" SHA256SUMS >/dev/null || { echo "SHA-256 verification failed" >&2; exit 1; }
+  echo "✓ SHA-256 verified"
   chmod 755 "$name"
-  "./$name" version
+  release=$("./$name" version)
   [ ! -d "$bin/glx" ] || exit 1
   mv -f "$name" "$bin/glx"
+  echo "✓ Installed $release · $bin/glx"
   case ":${PATH}:" in
-    *":$bin:"*) exit 0 ;;
+    *":$bin:"*) echo "✓ PATH ready"; exit 0 ;;
   esac
   add_path() {
     if ! grep -Fxq "$line" "$1" 2>/dev/null; then

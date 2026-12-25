@@ -36,7 +36,7 @@ func newer(tag, current string) (bool, error) {
 	return false, nil
 }
 
-func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, limit int64) error {
+func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, limit int64, progress bool) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
@@ -49,7 +49,16 @@ func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub returned %s for %s", resp.Status, url)
 	}
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+	if resp.ContentLength > limit {
+		return fmt.Errorf("download exceeds size limit")
+	}
+	src := io.LimitReader(resp.Body, limit+1)
+	var n int64
+	if progress {
+		n, err = transfer(dst, src, resp.ContentLength)
+	} else {
+		n, err = io.Copy(dst, src)
+	}
 	if err != nil {
 		return err
 	}
@@ -77,9 +86,9 @@ func update(ctx context.Context) error {
 		}
 		return nil
 	}}
-	fmt.Println("Checking GitHub Releases…")
+	fmt.Println("GoLiveX · Checking GitHub Releases…")
 	var buf bytes.Buffer
-	if err := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20); err != nil {
+	if err := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20, false); err != nil {
 		return err
 	}
 	var release struct {
@@ -105,13 +114,13 @@ func update(ctx context.Context) error {
 	if err := install(ctx, client, base, name, path); err != nil {
 		return err
 	}
-	fmt.Println("Installed GoLiveX", release.Tag)
+	fmt.Println("✓ Installed GoLiveX", release.Tag)
 	return nil
 }
 
 func install(ctx context.Context, client *http.Client, base, name, path string) error {
 	var manifest bytes.Buffer
-	if err := fetch(ctx, client, base+"SHA256SUMS", &manifest, 16384); err != nil {
+	if err := fetch(ctx, client, base+"SHA256SUMS", &manifest, 16384, false); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".glx-*")
@@ -120,7 +129,7 @@ func install(ctx context.Context, client *http.Client, base, name, path string) 
 	}
 	defer os.Remove(tmp.Name())
 	hash := sha256.New()
-	err = fetch(ctx, client, base+name, io.MultiWriter(tmp, hash), 64<<20)
+	err = fetch(ctx, client, base+name, io.MultiWriter(tmp, hash), 64<<20, true)
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -132,6 +141,7 @@ func install(ctx context.Context, client *http.Client, base, name, path string) 
 	if !strings.Contains("\n"+manifest.String()+"\n", "\n"+line+"\n") {
 		return fmt.Errorf("SHA-256 verification failed")
 	}
+	fmt.Println("✓ SHA-256 verified · Installing…")
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

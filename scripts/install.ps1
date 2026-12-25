@@ -12,12 +12,45 @@
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     $temp = Join-Path $bin ("glx-" + [guid]::NewGuid() + ".exe")
     try {
+        Write-Host "GoLiveX | Installing for windows/$arch"
+        Write-Host 'Fetching release checksums...'
         $manifest = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS").Content
         if ($manifest -is [byte[]]) { $manifest = [Text.Encoding]::UTF8.GetString($manifest) }
-        Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile $temp
+        Write-Host "Downloading $name..."
+        $request = [Net.WebRequest]::Create("$base/$name")
+        $response = $request.GetResponse()
+        try {
+            $total = $response.ContentLength
+            $stream = $response.GetResponseStream()
+            $output = [IO.File]::Create($temp)
+            try {
+                $buffer = New-Object byte[] 65536
+                $received = 0
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $output.Write($buffer, 0, $count)
+                    $received += $count
+                    if ($timer.ElapsedMilliseconds -ge 100 -or $received -eq $total) {
+                        $status = '{0:N2} MiB' -f ($received / 1MB)
+                        $percent = -1
+                        if ($total -gt 0) {
+                            $percent = [Math]::Floor(100 * $received / $total)
+                            $status += ' / {0:N2} MiB ({1}%)' -f ($total / 1MB), $percent
+                        }
+                        Write-Progress -Activity 'GoLiveX | Download' -Status $status -PercentComplete $percent
+                        $timer.Restart()
+                    }
+                }
+            } finally { $output.Dispose() }
+        } finally {
+            $response.Dispose()
+            Write-Progress -Activity 'GoLiveX | Download' -Completed
+        }
+        Write-Host ('Downloaded {0:N2} MiB' -f ($received / 1MB))
         $digest = (Get-FileHash -Algorithm SHA256 $temp).Hash
         if (($manifest -split '\r?\n') -notcontains "$digest  $name") { throw 'SHA-256 verification failed' }
-        & $temp version
+        Write-Host '[OK] SHA-256 verified'
+        $release = & $temp version
         if ($LASTEXITCODE -ne 0) { throw 'Cannot run glx' }
         $target = Join-Path $bin 'glx.exe'
         if (Test-Path $target) {
@@ -30,6 +63,7 @@
             [Environment]::SetEnvironmentVariable('Path', "$bin;$userPath", 'User')
         }
         if (($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
+        Write-Host "[OK] Installed $release | PATH ready"
     } finally {
         Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
     }
