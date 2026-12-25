@@ -21,7 +21,7 @@
 
 ## Project status
 
-GoLiveX v0.2 adds interactive configuration and local and remote diagnostics. Deployment is on the roadmap.
+GoLiveX v0.3 prepares Ubuntu hosts and manages Caddy over SSH. Deployment is on the roadmap.
 
 ## Install
 
@@ -55,7 +55,7 @@ glx doctor               # Check local prerequisites and service directories
 glx doctor --remote      # Inspect the configured Linux server over SSH
 glx version              # Show the local version, OS and architecture
 glx update               # Check GitHub and install a newer stable release
-glx uninstall   # Confirm removal of the user installation
+glx uninstall            # Confirm removal of the user installation
 ```
 
 **Offline by default.** No telemetry, background requests or update reminders. After installation, only an explicit update contacts GitHub. Checksums rely on the same trusted release as the binaries.
@@ -73,6 +73,12 @@ server:
   host: server.example.com
   user: deploy
   port: 22
+  # identity: ~/.ssh/id_ed25519
+  setup:
+    timezone: UTC
+    swap: auto
+    docker: true
+    log_rotation: true
 proxy:
   type: caddy
   domain: app.example.com
@@ -92,7 +98,40 @@ Paths resolve from the configuration directory. Give each service a distinct dir
 
 Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
 
-Remote diagnostics require a verified host key in known_hosts and a default SSH key or agent. Verify the server fingerprint independently before first use. GoLiveX bypasses SSH configuration files, disables agent forwarding and refuses unknown host keys. The read-only probe checks Linux architecture, root disk space, Docker, Compose and engine access. It makes no deployment changes.
+Remote diagnostics require a verified host key in known_hosts and a configured SSH key, default key or agent. Verify the server fingerprint independently before first use. GoLiveX bypasses SSH configuration files, disables agent forwarding and refuses unknown host keys. The read-only probe checks Linux architecture, root disk space, Docker, Compose and engine access. It makes no deployment changes.
+
+## Prepare a server
+
+Setup targets Ubuntu 22.04 and 24.04 with systemd on AMD64 or ARM64. The server needs OpenSSH, Python 3.10+ and a root login or an administrator who can run the embedded Python helper using noninteractive sudo. The helper is sent over SSH for each command. No agent or source checkout remains on the server.
+
+Verify the SSH host fingerprint through your provider before trusting it in OpenSSH. Configure a real host or IP, port and username. GoLiveX bypasses SSH configuration files, including aliases. Load encrypted keys into your SSH agent before running unattended commands.
+
+```sh
+glx server info        # OS, kernel, uptime and capacity
+glx server security    # Read-only review of SSH, ports, firewall, APT and permissions
+glx setup --dry-run    # Inspect the host and print the plan
+glx setup              # Review the plan and confirm before applying
+glx server status      # CPU, memory, swap, disk and Docker services
+glx server ssh         # Interactive OpenSSH session
+```
+
+**Review the plan before applying.** The default answer is No. Use `--yes` for unattended setup. A lock serializes setup operations. If the planned steps change between inspection and execution, setup stops. Completed changes can persist after failure or cancellation. Inspect again before retrying.
+
+- Defaults are UTC, NTP, and 2 GiB of persistent swap on hosts below 4 GiB RAM with no active swap and more than 4 GiB free. Use `swap: off` to skip swap creation. Existing swap stays in place.
+- Setup can install Ubuntu Docker and Compose packages and enable the daemon. Adding missing JSON log limits (10 MiB, three files) **restarts Docker and can interrupt services**. Existing limits are preserved. Defaults apply to newly created containers. Use `log_rotation: false` to skip this step. With `docker: false` a working engine and Compose must already exist.
+- Setup creates the shared `glx-proxy` bridge, service directories, `images/`, `data/` and missing empty `.env` files. Existing application files are preserved. Application Compose deployment is planned for a later version.
+- Security checks use local APT metadata and SSH defaults. They do not update packages, change login policies or open firewall ports.
+
+### Caddy
+
+With `proxy.type: caddy`, point the domain at the host and make TCP 80/443 reachable. A fresh setup starts a standalone Compose service that also publishes UDP 443. Caddy requests certificates automatically and serves HTTP 503 until you configure application routes. Setup does not wait for public certificate issuance. Existing custom files are preserved. An existing stack must run a service named `caddy` under `/opt/caddy`. Use `proxy: {type: none}` to skip proxy management.
+
+```sh
+glx proxy status
+glx proxy logs       # Last 100 lines
+glx proxy validate   # Check the mounted Caddyfile
+glx proxy reload     # Validate first, then reload
+```
 
 ## Publishing a release
 
@@ -100,8 +139,8 @@ From a clean, reviewed main branch, push a new stable version tag. Use a unique 
 
 ```sh
 git push origin main
-git tag -a v0.2.1 -m "GoLiveX v0.2.1"
-git push origin v0.2.1
+git tag -a v0.3.0 -m "GoLiveX v0.3.0"
+git push origin v0.3.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -146,7 +185,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 ## Roadmap
 
 - [ ] **First deployment** — local builds and Compose health checks.
-- [ ] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
+- [x] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
 - [ ] **Release management** — incremental transfers, deployment locks and rollback to compatible releases.
 - [ ] **Recovery** — database backups, restore verification and migration to a new host.
 
