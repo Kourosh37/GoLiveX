@@ -21,7 +21,7 @@
 
 ## Project status
 
-The first milestone delivers the CLI, per-user installation and manual updates. Deployment is on the roadmap.
+GoLiveX v0.2 adds interactive configuration and local and remote diagnostics. Deployment is on the roadmap.
 
 ## Install
 
@@ -46,11 +46,50 @@ The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
 ## Commands
 
 ```sh
-glx version     # Show the local version, OS and architecture
-glx update      # Check GitHub and install a newer stable release if available
+glx help                 # Explore the CLI
+glx init                 # Create golivex.yaml interactively
+glx config validate      # Check the schema without contacting a server
+glx config show          # Print normalized YAML
+glx config edit          # Validate an edited copy before replacing the original
+glx doctor               # Check local prerequisites and service directories
+glx doctor --remote      # Inspect the configured Linux server over SSH
+glx version              # Show the local version, OS and architecture
+glx update               # Check GitHub and install a newer stable release
 ```
 
-**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update contacts GitHub after installation. Checksums detect damaged downloads. They rely on the same trusted GitHub release as the binaries.
+**Offline by default.** No telemetry, background requests or update reminders. After installation, only an explicit update contacts GitHub. Checksums rely on the same trusted release as the binaries.
+
+### Project configuration
+
+Run `glx init` from your workspace. Choose Caddy for automatic HTTPS or select None to omit the domain. Add each service separately. Use the arrow keys to select, Enter to confirm and Ctrl+C to cancel. Existing files are preserved. Pass `-c staging.yaml` to choose another file.
+
+```yaml
+version: 1
+name: example
+server:
+  host: server.example.com
+  user: deploy
+  port: 22
+proxy:
+  type: caddy
+  domain: app.example.com
+  https: auto
+projects:
+  api:
+    path: ./backend
+    remote: /opt/example-api
+  web:
+    path: ./frontend
+    remote: /opt/example-web
+```
+
+Paths resolve from the configuration directory. Give each service a distinct directory directly under `/opt`. The shared proxy reserves `/opt/caddy`. Keep credentials outside this file. For editing, set `VISUAL` or `EDITOR` to a blocking editor such as `code --wait`. The fallback is vi or Windows Notepad. Invalid edits are discarded.
+
+### Diagnostics
+
+Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
+
+Remote diagnostics require a verified host key in known_hosts and a default SSH key or agent. Verify the server fingerprint independently before first use. GoLiveX bypasses SSH configuration files, disables agent forwarding and refuses unknown host keys. The read-only probe checks Linux architecture, root disk space, Docker, Compose and engine access. It makes no deployment changes.
 
 ## Publishing a release
 
@@ -58,8 +97,8 @@ From a clean, reviewed main branch, push a new stable version tag. Use a unique 
 
 ```sh
 git push origin main
-git tag -a v0.1.0 -m "GoLiveX v0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "GoLiveX v0.2.0"
+git push origin v0.2.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -103,7 +142,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-- [ ] **First deployment** — configuration validation, SSH host verification, local builds and Compose health checks.
+- [ ] **First deployment** — local builds and Compose health checks.
 - [ ] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
 - [ ] **Release management** — incremental transfers, deployment locks and rollback to compatible releases.
 - [ ] **Recovery** — database backups, restore verification and migration to a new host.
