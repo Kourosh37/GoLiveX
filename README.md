@@ -7,23 +7,62 @@
 </p>
 
 <p align="center">
-  <a href="#project-status"><img alt="Status: Design" src="https://img.shields.io/badge/status-design-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
-  <a href="#command-preview"><img alt="CLI: glx" src="https://img.shields.io/badge/cli-glx-91d7ff?style=flat-square&amp;labelColor=102c43"></a>
+  <a href="#project-status"><img alt="Status: Preview" src="https://img.shields.io/badge/status-preview-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
+  <a href="#commands"><img alt="CLI: glx" src="https://img.shields.io/badge/cli-glx-91d7ff?style=flat-square&amp;labelColor=102c43"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-c4b5fd?style=flat-square&amp;labelColor=102c43"></a>
 </p>
 
 <p align="center">
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#command-preview">Commands</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#commands">Commands</a> ·
   <a href="#server-layout">Server layout</a> ·
   <a href="#roadmap">Roadmap</a>
 </p>
 
 ## Project status
 
-**GoLiveX is in the design stage.** There is no installable release yet. The commands and server layout below preview the proposed interface.
+The first milestone delivers the CLI, per-user installation and manual updates. Deployment is on the roadmap.
 
-The first milestone is a single, repeatable deployment to an Ubuntu server. After that, the focus shifts to smaller updates, recovery and managing several projects on the same host.
+## Install
+
+Choose your terminal. These commands require a published [GitHub Release](https://github.com/Kourosh37/GoLiveX/releases/latest). The installers detect AMD64 or ARM64, verify the binary against the release's SHA-256 manifest and add its directory to your user PATH.
+
+**Linux and macOS**
+
+```sh
+curl -fsSL https://github.com/Kourosh37/GoLiveX/releases/latest/download/install.sh | sh
+```
+
+Open a new terminal or run `export PATH="$HOME/.local/bin:$PATH"` in Bash or Zsh. The executable lives at `~/.local/bin/glx`.
+
+**Windows · PowerShell**
+
+```powershell
+irm https://github.com/Kourosh37/GoLiveX/releases/latest/download/install.ps1 | iex
+```
+
+The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
+
+## Commands
+
+```sh
+glx version     # Show the local version, OS and architecture
+glx update      # Check GitHub and install a newer stable release if available
+```
+
+**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update contacts GitHub after installation. Checksums detect damaged downloads. They rely on the same trusted GitHub release as the binaries.
+
+## Publishing a release
+
+From a clean, reviewed main branch, push a new stable version tag. Use a unique tag for each release.
+
+```sh
+git push origin main
+git tag -a v0.1.0 -m "GoLiveX v0.1.0"
+git push origin v0.1.0
+```
+
+The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
 
 ## How it works
 
@@ -37,24 +76,6 @@ The goal is to deploy from your workstation to a VPS you control. Keep the sourc
 | **Activate** | Report the release and its health. | Apply Compose changes and verify the service. |
 
 The intended workflow requires no hosted CI, private container registry or permanent GoLiveX agent. You can still push code to your Git host independently.
-
-## Command preview
-
-Imagine a web app and an API sharing one server. You changed the web app and want to leave the API running.
-
-```sh
-glx plan frontend              # Review the proposed changes
-glx deploy frontend --local-ci # Run checks locally before deployment
-glx status                     # Inspect the running services
-```
-
-For a project with a single service, the proposed shortcuts are:
-
-```sh
-glx init        # Create golivex.yaml
-glx ci          # Run local checks without deploying
-glx deploy      # Deploy directly from the current project
-```
 
 ## Server layout
 
