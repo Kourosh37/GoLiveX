@@ -55,9 +55,10 @@ func cachePut(dir, name string, b []byte) error {
 }
 
 type chunkWriter struct {
-	dir string
-	raw bytes.Buffer
-	art artifact
+	dir             string
+	raw, compressed bytes.Buffer
+	zip             *gzip.Writer
+	art             artifact
 }
 
 func (w *chunkWriter) Write(b []byte) (int, error) {
@@ -78,8 +79,14 @@ func (w *chunkWriter) flush() error {
 	if w.raw.Len() == 0 {
 		return nil
 	}
-	var buf bytes.Buffer
-	zip, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	buf := &w.compressed
+	buf.Reset()
+	if w.zip == nil {
+		w.zip, _ = gzip.NewWriterLevel(buf, gzip.BestSpeed)
+	} else {
+		w.zip.Reset(buf)
+	}
+	zip := w.zip
 	if _, err := zip.Write(w.raw.Bytes()); err != nil {
 		return err
 	}
@@ -159,6 +166,62 @@ func packImage(ctx context.Context, id, dir string) (artifact, error) {
 	return a, nil
 }
 
+// A batch uses one reusable compressed chunk buffer regardless of batch length.
+type chunkStream struct {
+	dir     string
+	parts   []imageChunk
+	buf     []byte
+	current []byte
+	err     error
+}
+
+func (s *chunkStream) load(part imageChunk) error {
+	if !hashName.MatchString(part.Sum) || part.Bytes < 1 || part.Bytes > 5<<20 || part.Size < 1 || part.Size > chunkSize {
+		return errors.New("invalid cached chunk metadata")
+	}
+	path := filepath.Join(s.dir, part.Sum)
+	info, e := os.Lstat(path)
+	if e != nil {
+		return e
+	}
+	if !info.Mode().IsRegular() || info.Size() != part.Bytes {
+		return errors.New("local chunk size changed. Re-run deploy --resume")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if int64(cap(s.buf)) < part.Bytes {
+		s.buf = make([]byte, part.Bytes)
+	}
+	s.current = s.buf[:part.Bytes]
+	if _, e = io.ReadFull(f, s.current); e != nil {
+		return e
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(s.current)) != part.Sum {
+		return errors.New("local chunk corrupted. Re-run deploy --resume")
+	}
+	return nil
+}
+func (s *chunkStream) Read(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	if len(s.current) == 0 {
+		if len(s.parts) == 0 {
+			return 0, io.EOF
+		}
+		if s.err = s.load(s.parts[0]); s.err != nil {
+			return 0, s.err
+		}
+		s.parts = s.parts[1:]
+	}
+	n := copy(p, s.current)
+	s.current = s.current[n:]
+	return n, nil
+}
+
 func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 	dir, e := cacheDir()
 	if e != nil {
@@ -166,6 +229,7 @@ func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 	}
 	r := j.req
 	r.Upload = a
+	var buffer []byte
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			fmt.Fprintf(os.Stderr, "%s · retry %d/2 · rechecking saved chunks\n", j.name, attempt)
@@ -198,20 +262,14 @@ func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 		e = nil
 		for len(missing) > 0 {
 			n := min(len(missing), 8)
-			var body bytes.Buffer
-			for _, p := range missing[:n] {
-				b, err := os.ReadFile(filepath.Join(dir, p.Sum))
-				if err != nil {
-					return err
-				}
-				if fmt.Sprintf("%x", sha256.Sum256(b)) != p.Sum {
-					return errors.New("local chunk corrupted. Re-run deploy --resume")
-				}
-				body.Write(b)
-			}
+			body := chunkStream{dir: dir, parts: missing[:n], buf: buffer}
 			batch := r
 			batch.Upload.Chunks = missing[:n]
 			_, e = s.call(ctx, "chunks", batch, io.TeeReader(&body, progress))
+			buffer = body.buf
+			if body.err != nil {
+				return body.err
+			}
 			if e != nil {
 				break
 			}
@@ -274,26 +332,12 @@ func cachedArchive(ctx context.Context, id, dir string, resume bool) (artifact, 
 	if resume {
 		if b, e := os.ReadFile(filepath.Join(dir, index)); e == nil {
 			var a artifact
-			if json.Unmarshal(b, &a) == nil && a.ID == id && len(a.Chunks) > 0 {
-				valid := true
-				for _, p := range a.Chunks {
-					if ctx.Err() != nil {
-						return artifact{}, ctx.Err()
-					}
-					if !hashName.MatchString(p.Sum) {
-						valid = false
-						break
-					}
-					data, err := os.ReadFile(filepath.Join(dir, p.Sum))
-					if err != nil || p.Bytes != int64(len(data)) || fmt.Sprintf("%x", sha256.Sum256(data)) != p.Sum {
-						valid = false
-						break
-					}
-				}
-				if valid {
-					fmt.Fprintln(os.Stderr, "Reusing verified local archive", id)
-					return a, nil
-				}
+			if json.Unmarshal(b, &a) == nil && a.ID == id && verifyCached(ctx, dir, a) {
+				fmt.Fprintln(os.Stderr, "Reusing verified local archive", id)
+				return a, nil
+			}
+			if ctx.Err() != nil {
+				return artifact{}, ctx.Err()
 			}
 		}
 	}
@@ -306,4 +350,31 @@ func cachedArchive(ctx context.Context, id, dir string, resume bool) (artifact, 
 		return a, e
 	}
 	return a, cachePut(dir, index, b)
+}
+
+func verifyCached(ctx context.Context, dir string, a artifact) bool {
+	if !hashName.MatchString(a.Sum) || len(a.Chunks) == 0 || len(a.Chunks) > 100000 {
+		return false
+	}
+	var size, compressed int64
+	seen := map[string]imageChunk{}
+	stream := chunkStream{dir: dir}
+	for _, part := range a.Chunks {
+		if ctx.Err() != nil {
+			return false
+		}
+		if old, ok := seen[part.Sum]; ok {
+			if old != part {
+				return false
+			}
+		} else {
+			if stream.load(part) != nil {
+				return false
+			}
+			seen[part.Sum] = part
+		}
+		size += part.Size
+		compressed += part.Bytes
+	}
+	return size == a.Size && compressed == a.Bytes
 }

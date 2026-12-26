@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 type binding struct {
@@ -212,69 +211,110 @@ func (c config) selectedTargets(file, name string, deps bool) ([]string, map[str
 	return order, targets, nil
 }
 
-// Each dependency closes its channel after publishing its final result.
+// Keep only runnable jobs in the queue. One scheduler owns dependency state.
 func runJobs(ctx context.Context, c config, jobs []*job, parallel int, run func(*job) error) (map[string]string, error) {
-	if parallel < 1 {
-		parallel = 1
+	type node struct {
+		job      *job
+		waiting  int
+		children []*node
+		blocked  string
+		failed   bool
 	}
-	type result struct {
-		done   chan struct{}
-		status string
-		err    error
+	type completion struct {
+		n   *node
+		err error
 	}
-	results := map[string]*result{}
+	parallel = max(1, min(parallel, len(jobs)))
+	nodes := make(map[string]*node, len(jobs))
 	for _, j := range jobs {
-		results[j.name] = &result{done: make(chan struct{})}
+		if nodes[j.name] != nil {
+			return nil, fmt.Errorf("duplicate job %s", j.name)
+		}
+		nodes[j.name] = &node{job: j}
 	}
-	slots := make(chan struct{}, parallel)
-	var wg sync.WaitGroup
+	link := func(parent, child string) {
+		p, n := nodes[parent], nodes[child]
+		if p != nil && n != nil {
+			n.waiting++
+			p.children = append(p.children, n)
+		}
+	}
 	for _, j := range jobs {
-		task := func() {
-			r := results[j.name]
-			defer close(r.done)
-			for _, dep := range c.deps(j.name) {
-				if d := results[dep]; d != nil {
-					<-d.done
-					if d.err != nil {
-						r.status = "skipped · dependency " + dep + " failed"
-						r.err = errors.New(r.status)
-						return
-					}
+		p := c.Projects[j.name]
+		for _, dep := range p.Depends {
+			link(dep, j.name)
+		}
+		for _, share := range p.Shares {
+			link(j.name, share.Consumer)
+		}
+	}
+	ready := make([]*node, 0, len(jobs))
+	for _, j := range jobs {
+		if n := nodes[j.name]; n.waiting == 0 {
+			ready = append(ready, n)
+		}
+	}
+	done := make(chan completion, parallel)
+	active := 0
+	statuses := make(map[string]string, len(jobs))
+	finish := func(n *node, err error) {
+		j := n.job
+		switch {
+		case n.blocked != "":
+			statuses[j.name] = "skipped · dependency " + n.blocked + " failed"
+			n.failed = true
+		case err != nil:
+			statuses[j.name] = "failed · " + err.Error()
+			n.failed = true
+		case j.action == "no-op":
+			statuses[j.name] = "unchanged"
+		default:
+			statuses[j.name] = "verified " + j.req.Release
+		}
+		for _, next := range n.children {
+			if n.failed && (next.blocked == "" || j.name < next.blocked) {
+				next.blocked = j.name
+			}
+			next.waiting--
+			if next.waiting == 0 {
+				ready = append(ready, next)
+			}
+		}
+	}
+	for len(ready) > 0 || active > 0 {
+		for active < parallel && len(ready) > 0 {
+			n := ready[0]
+			ready = ready[1:]
+			if n.blocked != "" || ctx.Err() != nil {
+				finish(n, ctx.Err())
+				continue
+			}
+			active++
+			go func() {
+				err := ctx.Err()
+				if err == nil {
+					err = run(n.job)
 				}
-			}
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			r.err = ctx.Err()
-			if r.err == nil {
-				r.err = run(j)
-			}
-			switch {
-			case r.err != nil:
-				r.status = "failed · " + r.err.Error()
-			case j.action == "no-op":
-				r.status = "unchanged"
-			default:
-				r.status = "verified " + j.req.Release
-			}
+				done <- completion{n, err}
+			}()
 		}
-		if parallel == 1 {
-			task()
-		} else {
-			wg.Go(task)
+		if active > 0 {
+			result := <-done
+			active--
+			finish(result.n, result.err)
 		}
 	}
-	wg.Wait()
-	statuses := map[string]string{}
+	if len(statuses) != len(jobs) {
+		return statuses, errors.New("dependency cycle in scheduled jobs")
+	}
 	var failed []string
 	for _, j := range jobs {
-		r := results[j.name]
-		statuses[j.name] = r.status
-		if r.err != nil {
+		if nodes[j.name].failed {
 			failed = append(failed, j.name)
 		}
 	}
 	if len(failed) > 0 {
-		return statuses, fmt.Errorf("failed or skipped: %s", strings.Join(failed, ", "))
+		return statuses, errors.Join(ctx.Err(), fmt.Errorf("failed or skipped: %s", strings.Join(failed, ", ")))
 	}
 	return statuses, nil
 }
