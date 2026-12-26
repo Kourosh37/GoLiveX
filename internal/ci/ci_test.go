@@ -85,6 +85,8 @@ func TestSnapshot(t *testing.T) {
 		t.Fatal("copied credentials")
 	}
 	put(t, dir, ".env", "changed")
+	put(t, dir, "database.dump.gz.gpg", "backup")
+	put(t, dir, "database.dump", "private data")
 	b, e := snapshot(context.Background(), dir, t.TempDir())
 	if e != nil || a != b {
 		t.Fatal(e)

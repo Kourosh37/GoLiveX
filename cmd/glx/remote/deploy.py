@@ -799,6 +799,7 @@ def activate(root, req):
     check(req.get("EnvStamp") in (None, stamp(env)), "Remote environment changed; replan")
     updated = environment(proposed_env(original, req, True), req, True)
     existed = env.exists()
+    native_backup = req.get("Databases") and deployment_backups(root, req, previous)
     if updated != original or not existed:
         write(env, updated)
     if env.stat().st_mode & 0o777 != 0o600:
@@ -830,7 +831,7 @@ def activate(root, req):
         record["Migration"] = "unchanged"
     elif m:
         try:
-            check(m.get("Backup") != "required" or m.get("BackupCommand"), "Backup required")
+            check(m.get("Backup") != "required" or m.get("BackupCommand") or native_backup, "Backup required")
             if m.get("BackupCommand"):
                 progress("Running configured backup")
                 migrate(root, next_file, m, m["BackupCommand"])
@@ -898,7 +899,7 @@ def listeners():
     return ports
 
 
-def inventory(roots, full=False):
+def inventory(roots, full=False, retries=2):
     ports = {key: "host" for key in listeners()}
     projects = {}
     reserved = {}
@@ -913,7 +914,14 @@ def inventory(roots, full=False):
     containers = []
     ids = docker("ps", "-aq").split()
     for start in range(0, len(ids), 64):
-        for item in json.loads(docker("inspect", *ids[start:start+64])):
+        try:
+            batch = json.loads(docker("inspect", *ids[start:start+64]))
+        except Failure:
+            # Containers can disappear between Docker's list and inspect calls.
+            if retries and set(docker("ps", "-aq").split()) != set(ids):
+                return inventory(roots, full, retries-1)
+            raise
+        for item in batch:
             labels = item["Config"].get("Labels") or {}
             project = labels.get("com.docker.compose.project", "")
             service = labels.get("com.docker.compose.service", "")
@@ -1041,6 +1049,8 @@ def offline_install(req, stream):
 
 
 def dispatch(req, stream):
+    if req["Action"] == "operations":
+        return operations(req, stream)
     if req["Action"] == "estimate":
         art = req["Upload"]
         trusted(CHUNKS.parent, directory=True)
@@ -1125,8 +1135,9 @@ def dispatch(req, stream):
 
 def serve():
     os.umask(0o077)
-    os.environ.clear()
-    os.environ.update(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    if not globals().get("local_mode"):
+        os.environ.clear()
+        os.environ.update(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                       HOME="/root", DOCKER_HOST="unix:///var/run/docker.sock")
     try:
         stream = sys.stdin.buffer

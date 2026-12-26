@@ -29,6 +29,7 @@ type migration struct {
 	Paths            []string `yaml:"paths,omitempty"`
 }
 type deployment struct {
+	Databases          map[string]databaseSpec `yaml:"-"`
 	Compose            string
 	Builds             map[string]buildSpec
 	Required, Generate []string
@@ -88,8 +89,9 @@ func parseDeploy(dir, domain string, owners map[string]bool) (deployment, produc
 }
 func parseProject(dir, domain string, owners map[string]bool, proj project) (deployment, production, error) {
 	var spec struct {
-		Version int
-		Deploy  deployment
+		Version  int
+		Deploy   deployment
+		Database map[string]databaseSpec
 	}
 	var p production
 	if e := readSpec(dir, "glx-deploy.yaml", &spec); e != nil {
@@ -168,8 +170,14 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 		return d, p, errors.New("invalid migration")
 	}
 	if m := d.Migrations; m != nil {
-		if m.Backup != "" && m.Backup != "required" || m.Backup == "required" && strings.TrimSpace(m.BackupCommand) == "" {
-			return d, p, errors.New("migrations.backup: required needs backup_command")
+		native := false
+		for _, db := range spec.Database {
+			if db.Backup.Enabled && db.Backup.Before.Migration {
+				native = true
+			}
+		}
+		if m.Backup != "" && m.Backup != "required" || m.Backup == "required" && !native && strings.TrimSpace(m.BackupCommand) == "" {
+			return d, p, errors.New("migrations.backup: required needs backup_command or enabled database backup before migration")
 		}
 		for _, v := range m.Paths {
 			if !filepath.IsLocal(v) || path.Clean(v) != v {
@@ -206,6 +214,10 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 		}
 		owners[key] = true
 		d.Routes[i] = x
+	}
+	d.Databases = spec.Database
+	if err := discoverDatabases(&d, p); err != nil {
+		return d, p, err
 	}
 	return d, p, nil
 }

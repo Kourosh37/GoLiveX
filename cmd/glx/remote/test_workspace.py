@@ -37,6 +37,15 @@ class InventoryTest(unittest.TestCase):
                 with self.assertRaisesRegex(deploy.Failure, "Access hook failed"):
                     deploy.access(provider, "grant", spec)
 
+    def test_inventory_rechecks_removed_containers(self):
+        with patch.object(deploy, "listeners", return_value={}), patch.object(
+                deploy, "docker", side_effect=["gone", deploy.Failure("inspect"), "", ""]):
+            self.assertEqual(deploy.inventory([])["Containers"], [])
+        with patch.object(deploy, "listeners", return_value={}), patch.object(
+                deploy, "docker", side_effect=["same", deploy.Failure("inspect"), "same"]):
+            with self.assertRaises(deploy.Failure):
+                deploy.inventory([])
+
     def test_inventory_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -170,6 +170,8 @@ func New(r analyze.Report, files map[string]bool, o Options) (Plan, error) {
 
 const ignore = `**/.git
 **/.golivex
+**/database.dump
+**/database.dump.*
 **/.env*
 **/*.env
 **/.npmrc

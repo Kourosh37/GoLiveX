@@ -28,6 +28,9 @@ import (
 //go:embed remote/deploy.py
 var deployScript string
 
+//go:embed remote/operations.py
+var operationsScript string
+
 type deployOptions struct {
 	serverOffline                       bool
 	autoRollback, jsonOut               bool
@@ -40,6 +43,8 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	BackupID, Filename, Checksum              string
+	Metadata                                  json.RawMessage
 	Ubuntu                                    string
 	Layers                                    []string
 	ArchiveBytes                              int64
@@ -72,6 +77,10 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	ProjectName                                                   string                  `json:",omitempty"`
+	Ops                                                           *operation              `json:",omitempty"`
+	Databases                                                     map[string]databaseSpec `json:",omitempty"`
+	output                                                        io.Writer
 	Bundle                                                        []bundleFile
 	AutoRollback, UndoMigration                                   bool
 	Strategy, Commit, MigrationID, Compatibility, Target, Preview string
@@ -127,8 +136,9 @@ func connect(c config, file string) (connection, error) {
 // Frame helper and request separately from binary image data. No secrets in argv.
 func (s connection) call(ctx context.Context, action string, r rollout, body io.Reader) (remoteState, error) {
 	var result remoteState
-	script := hostScript + "\n" + deployScript + "\nserve()\n"
-	command := fmt.Sprintf("python3 -I -c 'import sys;exec(sys.stdin.buffer.read(%d))'", len(script))
+	script := hostScript + "\n" + deployScript + "\n" + operationsScript + "\nserve()\n"
+	bootstrap := fmt.Sprintf("import sys;helper=sys.stdin.buffer.read(%d);exec(helper)", len(script))
+	command := "python3 -I -c '" + bootstrap + "'"
 	if s.user != "root" {
 		command = "sudo -n " + command
 	}
@@ -142,9 +152,17 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	if body == nil {
 		body = strings.NewReader("")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	timeout := 30 * time.Minute
+	if r.Ops != nil && r.Ops.Follow {
+		timeout = 24 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh", append(s.args, command)...)
+	if r.Ops != nil && r.Ops.Local {
+		bootstrap = "local_mode=True;" + bootstrap
+		cmd = exec.CommandContext(ctx, "python3", "-I", "-c", bootstrap)
+	}
 	cmd.Stdin = io.MultiReader(strings.NewReader(script), bytes.NewReader(append(payload, '\n')), body)
 	cmd.WaitDelay = 2 * time.Second
 	stdout, e := cmd.StdoutPipe()
@@ -155,15 +173,32 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		return result, e
 	}
 	var response struct {
-		Error, Step string
-		State       remoteState
+		Error, Step, Line string
+		Data              []byte
+		State             remoteState
 	}
 	decoder := json.NewDecoder(stdout)
 	start := time.Now()
 	for {
-		response.Step = ""
-		if e = decoder.Decode(&response); e != nil || response.Step == "" {
+		response.Step, response.Line, response.Data = "", "", nil
+		if e = decoder.Decode(&response); e != nil || response.Step == "" && response.Line == "" && response.Data == nil {
 			break
+		}
+		if response.Data != nil || response.Line != "" {
+			if r.output == nil {
+				cancel()
+				cmd.Wait()
+				return result, errors.New("unexpected stream")
+			}
+			if response.Line != "" {
+				response.Data = []byte(response.Line)
+			}
+			if _, err := r.output.Write(response.Data); err != nil {
+				cancel()
+				cmd.Wait()
+				return result, err
+			}
+			continue
 		}
 		fmt.Fprintf(os.Stderr, "%s · %s · %s elapsed\n", r.Root, response.Step, time.Since(start).Round(time.Millisecond))
 	}
@@ -173,6 +208,9 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		return result, ctx.Err()
 	}
 	if waitErr != nil {
+		if r.Ops != nil && r.Ops.Local {
+			return result, fmt.Errorf("local database transfer needs Python 3 and Docker Compose: %w", waitErr)
+		}
 		return result, fmt.Errorf("%s failed on %s: check SSH, sudo and Python (%w)", action, r.Root, waitErr)
 	}
 	if e != nil {
@@ -271,7 +309,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return fmt.Errorf("%s: %w", name, e)
 		}
 		d := j.spec
-		j.req = rollout{Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}
+		j.req = rollout{ProjectName: name, Databases: d.Databases, Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}
 		for _, n := range order {
 			j.req.Roots = append(j.req.Roots, c.Projects[n].Remote)
 		}
@@ -381,6 +419,12 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		}
 		if len(j.req.Routes) > 0 {
 			fmt.Fprintln(os.Stderr, "  Caddy · HTTPS policy", c.Proxy.HTTPS)
+		}
+		for _, alias := range slices.Sorted(maps.Keys(j.req.Databases)) {
+			b := j.req.Databases[alias].Backup
+			if b.Enabled && (b.Before.Deploy || b.Before.Migration) {
+				fmt.Fprintf(os.Stderr, "  Database %s · backup before deploy=%t migration=%t encryption=%t\n", alias, b.Before.Deploy, b.Before.Migration, b.Encryption)
+			}
 		}
 		if j.req.Migration != nil {
 			if j.state.MigrationID == j.req.MigrationID {
