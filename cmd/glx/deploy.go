@@ -77,6 +77,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Snapshot                                                      *snapshotRequest        `json:",omitempty"`
 	ProjectName                                                   string                  `json:",omitempty"`
 	Ops                                                           *operation              `json:",omitempty"`
 	Databases                                                     map[string]databaseSpec `json:",omitempty"`
@@ -136,7 +137,7 @@ func connect(c config, file string) (connection, error) {
 // Frame helper and request separately from binary image data. No secrets in argv.
 func (s connection) call(ctx context.Context, action string, r rollout, body io.Reader) (remoteState, error) {
 	var result remoteState
-	script := hostScript + "\n" + deployScript + "\n" + operationsScript + "\nserve()\n"
+	script := hostScript + "\n" + deployScript + "\n" + operationsScript + "\n" + snapshotScript + "\nserve()\n"
 	bootstrap := fmt.Sprintf("import sys;helper=sys.stdin.buffer.read(%d);exec(helper)", len(script))
 	command := "python3 -I -c '" + bootstrap + "'"
 	if s.user != "root" {
@@ -153,7 +154,7 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		body = strings.NewReader("")
 	}
 	timeout := 30 * time.Minute
-	if r.Ops != nil && r.Ops.Follow {
+	if r.Snapshot != nil || r.Ops != nil && r.Ops.Follow {
 		timeout = 24 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

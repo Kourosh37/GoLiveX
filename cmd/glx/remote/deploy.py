@@ -1049,6 +1049,10 @@ def offline_install(req, stream):
 
 
 def dispatch(req, stream):
+    if req["Action"] == "snapshot":
+        return project_snapshot(req, stream)
+    if req.get("Root"):
+        check(not (Path(req["Root"])/".glx-restore.json").exists(), "Interrupted restore. Run glx restore PROJECT --abort")
     if req["Action"] == "operations":
         return operations(req, stream)
     if req["Action"] == "estimate":

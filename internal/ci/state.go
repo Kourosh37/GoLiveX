@@ -37,7 +37,7 @@ func excluded(path string) bool {
 		case ".git", ".golivex", "certs", "certificates", ".npmrc", ".netrc", ".docker", ".kube", ".gnupg", "node_modules", ".venv", "__pycache__", ".ssh", ".aws", "id_rsa", "id_ed25519":
 			return true
 		}
-		if strings.HasPrefix(part, "database.dump.") || part == "database.dump" {
+		if strings.HasSuffix(part, ".glx") || strings.HasPrefix(part, "database.dump.") || part == "database.dump" {
 			return true
 		}
 		if strings.HasPrefix(part, ".env") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") {

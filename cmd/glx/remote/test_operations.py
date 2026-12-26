@@ -42,6 +42,7 @@ class OperationsTest(unittest.TestCase):
 
         existing = names("host.py") | names("deploy.py")
         self.assertFalse(existing & names("operations.py"))
+        self.assertFalse((existing | names("operations.py")) & names("snapshot.py"))
 
     def test_sql(self):
         self.assertTrue(ops.sql_plan(self.op)[0])

@@ -87,6 +87,7 @@ func TestSnapshot(t *testing.T) {
 	put(t, dir, ".env", "changed")
 	put(t, dir, "database.dump.gz.gpg", "backup")
 	put(t, dir, "database.dump", "private data")
+	put(t, dir, "export.glx", "private archive")
 	b, e := snapshot(context.Background(), dir, t.TempDir())
 	if e != nil || a != b {
 		t.Fatal(e)
