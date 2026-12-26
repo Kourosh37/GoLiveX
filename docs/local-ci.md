@@ -112,7 +112,7 @@ glx ci history
 glx ci logs
 ```
 
-GoLiveX snapshots tracked and non-ignored untracked files, including uncommitted changes. Outside Git it walks regular files. It excludes common private files and directories such as `.env*`, `.npmrc`, `.ssh`, private key files, `*.p12`, `*.pfx`, `database.dump` and its compressed or encrypted variants, `certs`, `certificates`, `.git`, `node_modules` and virtual environments. Symlinks and submodules are unsupported. The source fingerprint covers relative paths, modes, file contents and the pipeline itself. Status compares the latest run to the current source and lists changes.
+GoLiveX snapshots tracked and non-ignored untracked files, including uncommitted changes. Outside Git it walks regular files. It excludes common private files and directories such as `.env*`, `.npmrc`, `.ssh`, private key files, `*.p12`, `*.pfx`, `*.glx`, `database.dump` and its compressed or encrypted variants, `certs`, `certificates`, `.git`, `node_modules` and virtual environments. Symlinks and submodules are unsupported. The source fingerprint covers relative paths, modes, file contents and the pipeline itself. Status compares the latest run to the current source and lists changes.
 
 Smart reuse requires the latest run to be a full success on the same input fingerprint, Docker image IDs and execution mode. It cannot detect changes in external services or registries behind a local tag. Run full checks for those cases. A cache hit references the original result. Local history is informational and can be modified by the local user.
 

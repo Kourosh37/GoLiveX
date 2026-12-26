@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.11.0 development build adds [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.12.0 development build adds [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -68,6 +68,9 @@ glx deploy api           # Build and activate one project
 glx db list              # Inspect managed database services
 glx db backup api --download --compress
 glx db backups api
+glx backup api --dry-run  # Review storage and planned downtime
+glx backup list api
+glx migrate api --to destination.yaml --dry-run
 glx service status api
 glx logs api --tail 100
 glx monitor api
@@ -172,8 +175,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.11.0 -m "GoLiveX v0.11.0"
-git push origin v0.11.0
+git tag -a v0.12.0 -m "GoLiveX v0.12.0"
+git push origin v0.12.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -217,7 +220,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-The next phase focuses on whole-project backup and host migration.
+The next phase focuses on managing multiple hosts and environments.
 
 | Version | Priority |
 | --- | --- |
@@ -228,8 +231,12 @@ The next phase focuses on whole-project backup and host migration.
 | v0.9.0 | [Discover projects and coordinate resources, routing and dependencies on one host](docs/workspaces.md) |
 | v0.10.0 | [Offline HTTPS](docs/offline-https.md), [incremental transfers and compatible rollback](docs/releases.md) |
 | v0.11.0 | [Database operations](docs/databases.md), [service lifecycles, logs and monitoring](docs/services.md) |
-| v0.12.0 | Back up, restore and migrate between hosts |
+| v0.12.0 | [Encrypted project backups, recovery and migration between hosts](docs/project-backups.md) |
 | v0.13.0 | Manage multiple hosts and environments |
+| v0.14.0 | Advanced monitoring, resource history, uptime and alerts |
+| v0.15.0 | Server hardening, firewall and SSH access management, container and secret checks |
+| v0.16.0 | Interactive terminal dashboard for projects, hosts, live metrics and actions |
+| v0.17.0 | Performance and reliability, failure recovery, load tests and compatibility |
 | v1.0.0 | Stable public release |
 
 Have a deployment scenario you want GoLiveX to support? [Open an issue](https://github.com/Kourosh37/GoLiveX/issues) with your setup and expected workflow. Keep credentials, private keys and production data out of examples.

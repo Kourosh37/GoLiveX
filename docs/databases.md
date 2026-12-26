@@ -1,5 +1,7 @@
 # Database operations in v0.11.0
 
+For complete disaster recovery including application files, images and volumes see [project backups](project-backups.md).
+
 Start on a disposable [Compose deployment](deployment.md). The remote helper uses SSH, Python 3 and Docker on the configured host. It runs native tools inside the selected container. No public database port is required. Only run trusted workloads, SQL and backup files. Restoring a dump can execute arbitrary code with the privileges of the database account. See the [PostgreSQL restore guidance](https://www.postgresql.org/docs/current/app-pgrestore.html).
 
 ## Select a database

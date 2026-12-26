@@ -1,4 +1,4 @@
-# Deployment preview for v0.11.0
+# Deployment preview for v0.12.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
@@ -89,6 +89,8 @@ Push and pull refuse conflicting destinations unless given `--force`. Edit valid
 Inspect [services and live logs](services.md). Configure [native database backups](databases.md) before deploying migrations and rehearse a restore on a disposable copy.
 
 ## Recovery
+
+For a lost host, planned migration or recovery of persistent data see [encrypted project backups](project-backups.md). Release rollback alone leaves persistent data in place.
 
 Review the [release and recovery guide](releases.md) for staging strategies, backup commands, migration fingerprints, health failures and rollback. Start with `glx recovery status api` after an interrupted deployment. Check live services, Caddy, the environment and persistent data before resuming or aborting. Keep separate restorable backups.
 

@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.11.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.12.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -47,6 +47,15 @@ Prepare [certificates and offline dependencies](offline-https.md). Review `glx d
 
 Review [database configuration and recovery](databases.md) and [service commands](services.md). The Docker integration tests also require cached PostgreSQL, Redis and Python images and local GnuPG. See the [handoff](deployment-handoff.md) for exact tags.
 
-## Optional analysis extensions
+## v0.12.0 — Project backup and migration
 
-Keep runtime probes opt-in and isolated. An optional AI integration may explain ambiguous findings after local analysis. Require explicit provider selection and review of any data sent externally. Keep the core workflow usable offline.
+Review the [disaster recovery guide](project-backups.md). Secure the recovery passphrase independently, plan downtime and rehearse a restore on a separate host. The optional whole-project integration tests require Restic 0.18 or newer.
+
+## Remaining milestones
+
+1. **v0.13.0** manages hosts and environments, per-environment configuration, promotion and target selection.
+2. **v0.14.0** adds resource history, uptime checks and notifications for service failures, disk pressure, certificate expiry and missed backups.
+3. **v0.15.0** covers SSH and firewall hardening, permission checks, secrets and container isolation.
+4. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
+5. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
+6. **v1.0.0** targets a stable public release.
