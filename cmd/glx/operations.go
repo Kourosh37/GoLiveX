@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -35,8 +34,10 @@ type databaseSpec struct {
 	}
 	Seeds struct {
 		Directory string
+		Datasets  map[string]seedDataset
 		Allow     bool `yaml:"allow_production"`
 	}
+	Reset     *resetSpec
 	Anonymize map[string]string
 }
 
@@ -74,6 +75,9 @@ func discoverDatabases(d *deployment, p production) error {
 		}
 		if !filepath.IsLocal(v.Seeds.Directory) {
 			return errors.New("seed directory must be project-relative")
+		}
+		if err := validateMaintenance(v, p); err != nil {
+			return err
 		}
 		if b.Timezone == "" {
 			b.Timezone = "UTC"
@@ -123,6 +127,8 @@ func validSchedule(s string) bool {
 }
 
 type operation struct {
+	ResetSQL, ClearSQL                                                                   string
+	Factory                                                                              bool
 	Action, Project, Alias, Service, ID, New, SQL, Seed, SHA, File, Format, LocalCompose string
 	Version                                                                              string
 	Size                                                                                 int64
@@ -177,6 +183,11 @@ func addOperations(root *cobra.Command, ctx context.Context, file *string) {
 			f.BoolVar(&o.Transaction, "transaction", false, "Use one PostgreSQL transaction")
 			cmd.MarkFlagsMutuallyExclusive("query", "file")
 		}
+		if action == "reset" {
+			f.BoolVar(&o.Factory, "factory", false, "Run the dedicated factory reset script")
+			f.StringVar(&o.Seed, "seed", "", "Apply a managed dataset in the reset transaction")
+			cmd.MarkFlagsMutuallyExclusive("factory", "seed")
+		}
 		if action == "seed" {
 			f.BoolVar(&o.list, "list", false, "List local SQL seeds")
 		}
@@ -191,6 +202,9 @@ func addOperations(root *cobra.Command, ctx context.Context, file *string) {
 			f.BoolVar(&o.AsJSON, "json", false, "Print JSON records")
 		}
 		cmd.RunE = func(cmd *cobra.Command, a []string) error {
+			if action == "reset" && f.Changed("seed") && o.Seed == "" {
+				return errors.New("--seed requires a dataset name")
+			}
 			if len(a) > 0 {
 				o.Project = a[0]
 			}
@@ -216,7 +230,11 @@ func addOperations(root *cobra.Command, ctx context.Context, file *string) {
 	}
 	add(db, "restore", "restore PROJECT [ID]", "Restore a trusted backup file or server ID", optional)
 	add(db, "sql", "sql PROJECT", "Review and execute trusted SQL", one)
-	add(db, "seed", "seed PROJECT [NAME]", "Apply a versioned SQL seed", optional)
+	seed := add(db, "seed", "seed PROJECT [NAME]", "Apply a versioned SQL seed", optional)
+	add(seed, "seed-status", "status PROJECT", "Show database seed history", one)
+	add(seed, "seed-clear", "clear PROJECT NAME", "Run the dataset cleanup SQL", cobra.ExactArgs(2))
+	add(seed, "seed-refresh", "refresh PROJECT NAME", "Clear and reapply a dataset atomically", cobra.ExactArgs(2))
+	add(db, "reset", "reset PROJECT", "Run reviewed PostgreSQL reset SQL after a verified backup", one)
 	add(db, "pull", "pull PROJECT", "Restore a server backup into local Compose", one)
 	add(db, "push", "push PROJECT", "Restore a local Compose backup on the server", one)
 	schedule := command("schedule", "Manage daily systemd backups", "db schedule status api", nil)
@@ -284,46 +302,13 @@ func (o *opOptions) run(ctx context.Context, file string, cmd *cobra.Command, se
 		for _, alias := range aliases {
 			op.Alias = alias
 			op.DB = d.Databases[alias]
-			if op.Action == "seed" {
-				root, err := os.OpenRoot(dir)
-				if err != nil {
+			if op.Action == "seed" || strings.HasPrefix(op.Action, "seed-") || op.Action == "reset" {
+				if err := op.prepareMaintenance(dir, o.list, cmd.OutOrStdout()); err != nil {
 					return err
-				}
-				defer root.Close()
-				folder, err := root.OpenRoot(op.DB.Seeds.Directory)
-				if err != nil {
-					return err
-				}
-				defer folder.Close()
-				entries, err := fs.ReadDir(folder.FS(), ".")
-				if err != nil {
-					return err
-				}
-				var names []string
-				for _, f := range entries {
-					if f.Type().IsRegular() && strings.HasSuffix(f.Name(), ".sql") {
-						names = append(names, strings.TrimSuffix(f.Name(), ".sql"))
-					}
 				}
 				if o.list {
-					for _, n := range names {
-						fmt.Fprintln(cmd.OutOrStdout(), n)
-					}
 					return nil
 				}
-				if op.ID == "" && len(names) == 1 {
-					op.ID = names[0]
-				}
-				if !slices.Contains(names, op.ID) {
-					return fmt.Errorf("select one seed from %v", names)
-				}
-				op.Seed = op.ID
-				op.ID = ""
-				data, err := folder.ReadFile(op.Seed + ".sql")
-				if err != nil {
-					return err
-				}
-				op.SQL = string(data)
 			}
 			if op.Action == "sql" && op.File != "" {
 				data, err := os.ReadFile(op.File)
@@ -484,6 +469,9 @@ func (o *opOptions) perform(ctx context.Context, c config, s connection, op oper
 		for _, line := range x.Report {
 			fmt.Fprintln(out, line)
 		}
+	}
+	if o.dry && st.Active != "" && !op.Local {
+		fmt.Fprintln(out, "Target", c.Server.Host)
 	}
 	if o.dry || !op.AsJSON || st.Revision == "" {
 		show(st)

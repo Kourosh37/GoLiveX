@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="#project-status"><img alt="Status: v1.2.2" src="https://img.shields.io/badge/status-v1.2.2-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
+  <a href="#project-status"><img alt="Status: v1.3.0" src="https://img.shields.io/badge/status-v1.3.0-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
   <a href="#commands"><img alt="CLI: glx" src="https://img.shields.io/badge/cli-glx-91d7ff?style=flat-square&amp;labelColor=102c43"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-c4b5fd?style=flat-square&amp;labelColor=102c43"></a>
 </p>
@@ -21,7 +21,7 @@
 
 ## Project status
 
-**GoLiveX v1.2.2** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). Read the [v1.2 upgrade guide](docs/v1.2.md) for compatibility and verification scope.
+**GoLiveX v1.3.0** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). See [PostgreSQL datasets and resets](docs/databases.md#managed-postgresql-datasets-and-resets) and the [v1.2 upgrade guide](docs/v1.2.md) for compatibility and verification scope.
 
 - Start with [SSH enrollment](docs/ssh-init.md), [workspaces](docs/workspaces.md), [server profiles](docs/fleet.md) and [offline HTTPS](docs/offline-https.md).
 - Operate services from the [terminal dashboard](docs/dashboard.md). Inspect [logs and services](docs/services.md), [alerts](docs/monitoring.md) and [security policies](docs/security.md).
@@ -222,11 +222,11 @@ glx proxy reload     # Validate first, then reload
 
 ## Publishing a release
 
-Run the release tests and review the [deployment checks](docs/deployment-handoff.md). For the prepared local annotated v1.2.2 tag, verify that it points to the reviewed main commit before pushing.
+Run the release tests and review the [deployment checks](docs/deployment-handoff.md). For the prepared local annotated v1.3.0 tag, verify that it points to the reviewed main commit before pushing.
 
 ```sh
 git push origin main
-git push origin refs/tags/v1.2.2
+git push origin refs/tags/v1.3.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -292,6 +292,7 @@ The next phase focuses on managing multiple hosts and environments.
 | v1.2.0 | [Compose conversion, cold backups and partial activation recovery](docs/adoption.md#prepare-a-compose-deployment) |
 | v1.2.1 | [Stable adoption checks when Docker reorders mounts](docs/v1.2.md) |
 | v1.2.2 | [Keep adoption valid when legacy containers leave external bridges](docs/v1.2.md) |
+| v1.3.0 | [PostgreSQL seed history, cleanup, refresh and project-defined resets](docs/databases.md#managed-postgresql-datasets-and-resets) |
 
 Have a deployment scenario you want GoLiveX to support? [Open an issue](https://github.com/Kourosh37/GoLiveX/issues) with your setup and expected workflow. Keep credentials, private keys and production data out of examples.
 

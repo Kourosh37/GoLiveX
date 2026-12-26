@@ -137,6 +137,46 @@ class OperationsTest(unittest.TestCase):
                 ops.operations(req, None)
             db.return_value.sql.assert_not_called()
 
+    def test_reset_failure_boundaries(self):
+        op = dict(self.op, Action="reset", ResetSQL="TRUNCATE t", Seed="")
+        op["DB"].update(Environment="test", Reset=dict(Script="reset.sql", Stop=["app", "off"], Redis=["cache"]))
+        db = Mock(engine="postgres", service="db", store=self.root, root=self.root)
+        services = {n: dict(State=dict(Running=n != "off")) for n in ("app", "off", "cache")}
+
+        def apply():
+            ops.maintenance(db, op, services, [], {}, False, None, "api/main", [])
+
+        with (
+            patch.object(ops, "docker") as docker,
+            patch.object(ops, "maintenance_redis") as redis,
+            patch.object(ops, "inventory_services", return_value=services),
+        ):
+            db.backup.side_effect = ops.Failure("cannot dump")
+            with self.assertRaisesRegex(ops.Failure, "cannot dump"):
+                apply()
+            db.sql.assert_not_called()
+            self.assertEqual([x.args for x in docker.call_args_list], [("stop", "app"), ("start", "app")])
+            docker.reset_mock()
+            db.backup.side_effect = None
+            db.backup.return_value = dict(ID="verified")
+            redis.side_effect = [None, ops.Failure("redis down")]
+            with self.assertRaisesRegex(ops.Failure, "verified.*Redis"):
+                apply()
+            db.sql.assert_called_once()
+            docker.assert_called_once_with("stop", "app", timeout=180)
+
+    def test_managed_guards(self):
+        db = Mock(engine="postgres", service="db", store=self.root, env={"USER": "x';RESET ROLE"})
+        with self.assertRaises(ops.Failure):
+            ops.maintenance_parameters(db, {"app.actor": "USER"})
+        for action in ("seed", "seed-refresh", "seed-clear", "reset"):
+            op = dict(self.op, Action=action, Seed="demo")
+            op["DB"].update(Environment="production", Seeds=dict(Allow=False))
+            with self.assertRaisesRegex(ops.Failure, "Production seeds disabled"):
+                ops.maintenance(db, op, {}, [], {}, True, None, "api/main", [])
+        db.backup.assert_not_called()
+        db.sql.assert_not_called()
+
     def test_schedule_preview_and_unit(self):
         op = dict(self.op, Action="schedule-enable", SQL="")
         op["DB"]["Backup"].update(Schedule="0 3 * * *", Timezone="Asia/Tehran")

@@ -1,4 +1,4 @@
-# Database operations in v0.11.0
+# Database operations
 
 For complete disaster recovery including application files, images and volumes see [project backups](project-backups.md).
 
@@ -78,7 +78,7 @@ glx db restore backend --file /private/backup/database.dump.gz.gpg --replace
 
 Choose a new database for a trial restore where supported. Replacement requires `--replace` and typing the requested confirmation, such as `RESTORE backend/production`. New databases and SQL writes also require typed confirmation. No unattended approval flag bypasses these checks. Dry-run inspects the target and metadata. Uploaded files receive full transfer and format checks during application. Preserve the metadata next to a downloaded file so GLX can check its digest, engine and major version. External files without metadata have unknown provenance and version.
 
-Replacement stops the other running Compose services in this project, including unrelated services in the same stack. **Stop external writers and consumers in other projects yourself.** A verified emergency backup must succeed before replacement. The helper restarts previously running services and checks the active release when available. It attempts recovery after failures. An interruption, active connections or a second failure can require manual recovery. Keep the maintenance window open until data, permissions, migration state, application health and client traffic are verified. Restoring a database does not rewind application releases, migration records or the seed ledger.
+Replacement stops the other running Compose services in this project, including unrelated services in the same stack. **Stop external writers and consumers in other projects yourself.** A verified emergency backup must succeed before replacement. The helper restarts previously running services and checks the active release when available. It attempts recovery after failures. An interruption, active connections or a second failure can require manual recovery. Keep the maintenance window open until data, permissions, migration state, application health and client traffic are verified. Restoring a database does not rewind application releases, migration records or the legacy file seed ledger.
 
 | Engine | Tools and limits |
 | --- | --- |
@@ -102,6 +102,58 @@ glx db seed backend demo
 ```
 
 Use UTF-8 SQL up to 8 MiB. Inline queries are visible in shell history. Protect query output and logs. Review the script itself. Keyword warnings cannot predict affected rows or guarantee safety. The CLI wraps simple PostgreSQL SELECT queries in a read-only transaction. Other operations request typed approval and an emergency backup. Explicit transaction wrapping is PostgreSQL-only. Client directives and backslashes are restricted. SQL and seeds require a relational database. Seed files live under the configured directory and use a .sql suffix. Production is the default environment and blocks seeds unless explicitly enabled. Successful content hashes are recorded per database. Make seeds idempotent because database commits and file journal updates are separate operations.
+
+## Managed PostgreSQL datasets and resets
+
+From v1.3.0 you can keep paired SQL scripts under version control. Define them in glx-deploy.yaml. Paths are relative to the project root. With datasets configured, only the listed names can be applied. Without datasets, directory discovery and the original file ledger continue to work.
+
+```yaml
+database:
+  main:
+    engine: postgres
+    service: db
+    environment: production
+    seeds:
+      allow_production: false
+      datasets:
+        demo:
+          apply: database/seeds/demo.sql
+          clear: database/cleanup/clear-demo.sql
+          parameters: {app.currency: CURRENCY}
+    reset:
+      script: database/maintenance/reset-db.sql
+      factory: database/maintenance/factory.sql
+      parameters: {app.admin: BOOTSTRAP_LOGIN}
+      stop_services: [api, worker]
+      clear_redis: [queue, cache]
+      redis_password_file: /run/secrets/redis_password
+```
+
+Omit optional fields that do not apply. Start on a disposable test stack with environment set to test. Production blocks managed apply, clear, refresh and reset with a seed unless allow_production is true. **Plain and factory resets are separately enabled by their SQL paths**, including in production. Omit reset entirely to disable them. Use a single database alias for each target.
+
+```sh
+glx db seed api --list
+glx db seed status api
+glx db seed api demo --dry-run
+glx db seed api demo
+glx db seed clear api demo --dry-run
+glx db seed refresh api demo --dry-run
+glx db reset api --dry-run
+glx db reset api --seed demo --dry-run
+glx db reset api --factory --dry-run
+```
+
+Append `--database main` if needed. Review the host, database, SQL files, hashes and maintenance window. Dry-run checks configuration and connectivity without executing the scripts. Remove `--dry-run` and type the displayed confirmation to proceed. Stop external writers first. Each mutation requires a verified PostgreSQL backup. Use `glx db backup download api ID` to keep a separate copy.
+
+- Apply should record the primary keys and original values of inserted fixtures in project tables. Clear must check ownership, edits and new references, raise an error on conflicts and delete only unchanged fixtures. GLX cannot infer ownership from arbitrary SQL. Refresh runs clear and apply in one transaction. Both scripts must match the recorded fingerprint. To change versions, clear with the old pair before applying the new one.
+- Reset runs the project's reset script. Write assertions in SQL for required invariants, such as exactly one retained administrator. The script must remove all managed fixtures and their application tracking rows. With `--seed`, GLX applies the selected dataset in the same transaction. Factory runs its own distinct script without normal reset parameters. It cannot be combined with a seed. GLX never generates a schema wipe.
+- Parameters map custom PostgreSQL settings to simple values from the deployed .env. Read them with `current_setting('app.admin')`. Use non-secret values of 1–128 ASCII letters, digits or `_.@-`. Database logging may record SQL. Dataset parameters apply to both scripts. Use separate setting names for reset and dataset values.
+- Scripts run as trusted SQL through PL/pgSQL EXECUTE inside one transaction. A single outer BEGIN and COMMIT pair is accepted. Avoid transaction control, psql commands, nontransactional operations and external side effects. Keep each script within 8 MiB. The database user needs permission to create the reserved glx_maintenance schema. Leave it intact.
+- Status shows the recorded dataset state and last 20 events, including emergency backup IDs. The events table rolls back and restores with PostgreSQL. Manual SQL and older seeds have no managed ownership record. Review existing data before switching to managed datasets. File ledger entries are shown separately and cannot authorize managed cleanup.
+
+Only reset and factory use stop_services and clear_redis. GLX stops listed running services before backup and checks them after restarting. Use clear_redis only for dedicated disposable instances. It runs **FLUSHDB SYNC on database 0** after SQL commit. Redis data is outside the PostgreSQL backup. The optional password path is inside each Redis container. Otherwise the command uses REDIS_PASSWORD_FILE, REDIS_PASSWORD or existing redis-cli authentication.
+
+If the commit outcome is uncertain with Redis configured, or flushing fails, GLX leaves writers stopped. Inspect seed status and the database, verify Redis state and complete any required cleanup before restarting previously active services with `glx service start api SERVICE`. Check `glx service status api` and application traffic. Use the verified backup ID for recovery if needed.
 
 ## Local transfer
 

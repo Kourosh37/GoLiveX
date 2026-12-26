@@ -75,6 +75,18 @@ database:
     engine: postgres
     service: db
     environment: test
+    seeds:
+      datasets:
+        demo:
+          apply: database/seeds/demo.sql
+          clear: database/clear.sql
+          parameters: {app.actor: ACTOR}
+    reset:
+      script: database/reset.sql
+      factory: database/factory.sql
+      parameters: {app.actor: ACTOR}
+      stop_services: [lite]
+      clear_redis: [cache]
     anonymize: {users.email: email}
   lite:
     engine: sqlite
@@ -82,7 +94,7 @@ database:
     path: /tmp/store.db
     environment: test
 `)
-	put(".env", "GLX_BACKUP_PASSWORD=secret-fixture-passphrase\n")
+	put(".env", "ACTOR=user@example.org\nGLX_BACKUP_PASSWORD=secret-fixture-passphrase\n")
 	put("docker-compose.yaml", `services:
   db:
     image: postgres:18.6
@@ -152,9 +164,54 @@ serve()
 	if err := os.MkdirAll("database/seeds", 0700); err != nil {
 		t.Fatal(err)
 	}
-	put("database/seeds/demo.sql", "INSERT INTO users VALUES ('another@example.org')")
-	run("SEED api/fixture\n", true, "db", "seed", "api", "demo", "--database", "main")
-	run("SEED api/fixture\n", false, "db", "seed", "api", "demo", "--database", "main")
+	put("database/seeds/demo.sql", "BEGIN; DO $test$ BEGIN INSERT INTO users VALUES ('another@example.org'); END $test$; COMMIT;")
+	put("database/clear.sql", "DELETE FROM users WHERE email='another@example.org'")
+	put("database/reset.sql", "-- maintenance\nBEGIN; DELETE FROM users WHERE email<>current_setting('app.actor'); COMMIT;")
+	put("database/factory.sql", "TRUNCATE users")
+	run("SEED api/fixture demo\n", true, "db", "seed", "api", "demo", "--database", "main")
+	run("SEED api/fixture demo\n", false, "db", "seed", "api", "demo", "--database", "main")
+	maintenance := func(confirm string, ok bool, a ...string) string {
+		t.Helper()
+		return run(confirm+"\n", ok, append(append([]string{"db"}, a...), "--database", "main")...)
+	}
+	if !strings.Contains(maintenance("", true, "seed", "status", "api"), "demo · applied") {
+		t.Fatal("missing seed")
+	}
+	put("database/clear.sql", "TRUNCATE users")
+	maintenance("", false, "seed", "clear", "api", "demo", "--dry-run")
+	put("database/clear.sql", "DELETE FROM users WHERE email='another@example.org'")
+	maintenance("SQL api/fixture", true, "sql", "api", "--query", "ALTER TABLE users ADD CONSTRAINT block_demo CHECK (email <> 'another@example.org') NOT VALID")
+	maintenance("SEED-REFRESH api/fixture demo", false, "seed", "refresh", "api", "demo")
+	if out := maintenance("y", true, "sql", "api", "--query", "SELECT * FROM users"); !strings.Contains(out, "another@example.org") {
+		t.Fatal("failed refresh must roll back cleanup", out)
+	}
+	maintenance("SQL api/fixture", true, "sql", "api", "--query", "ALTER TABLE users DROP CONSTRAINT block_demo")
+	maintenance("SEED-REFRESH api/fixture demo", true, "seed", "refresh", "api", "demo")
+	maintenance("SEED-CLEAR api/fixture demo", true, "seed", "clear", "api", "demo")
+	maintenance("", false, "seed", "clear", "api", "demo")
+	maintenance("SEED api/fixture demo", true, "seed", "api", "demo")
+	if err := compose("exec", "-T", "cache", "redis-cli", "set", "check", "before").Run(); err != nil {
+		t.Fatal(err)
+	}
+	maintenance("", true, "reset", "api", "--dry-run")
+	maintenance("wrong", false, "reset", "api", "--factory")
+	checkCache := func(want string) {
+		b, e := compose("exec", "-T", "cache", "redis-cli", "get", "check").Output()
+		if e != nil || strings.TrimSpace(string(b)) != want {
+			t.Fatal(e, string(b))
+		}
+	}
+	checkCache("before")
+	maintenance("FACTORY api/fixture", true, "reset", "api", "--factory")
+	checkCache("")
+	if !strings.Contains(maintenance("y", true, "sql", "api", "--query", "SELECT count(*) FROM users"), "\n0\n") {
+		t.Fatal("factory reset")
+	}
+	maintenance("SQL api/fixture", true, "sql", "api", "--query", "INSERT INTO users VALUES ('user@example.org'), ('discard')")
+	maintenance("RESET api/fixture demo", true, "reset", "api", "--seed", "demo")
+	if out := maintenance("y", true, "sql", "api", "--query", "SELECT * FROM users"); strings.Contains(out, "discard") || !strings.Contains(out, "another@example.org") {
+		t.Fatal(out)
+	}
 	t.Setenv("COMPOSE_PROJECT_NAME", project)
 	run("y\nCREATE api/pushed\n", true, "db", "push", "api", "--database", "main", "--new-db", "pushed")
 	run("y\nCREATE api/masked\n", true, "db", "pull", "api", "--database", "main", "--new-db", "masked", "--anonymize")
@@ -170,9 +227,13 @@ serve()
 	run("", true, "db", "backup", "verify", "api", id, "--database", "main")
 	run("wrong\n", false, "db", "restore", "api", id, "--replace", "--database", "main")
 	run("CREATE api/copydb\n", true, "db", "restore", "api", "--database", "main", "--new-db", "copydb", "--file", files[0])
+	maintenance("SEED-CLEAR api/fixture demo", true, "seed", "clear", "api", "demo")
 	run("RESTORE api/fixture\n", true, "db", "restore", "api", id, "--replace", "--database", "main")
 	if !strings.Contains(run("y\n", true, "db", "sql", "api", "--database", "main", "--query", "SELECT * FROM users"), "user@example.org") {
 		t.Fatal("missing data")
+	}
+	if !strings.Contains(maintenance("", true, "seed", "status", "api"), "demo · applied") {
+		t.Fatal("restore did not restore history")
 	}
 	run("y\n", true, "service", "stop", "api", "cache")
 	run("y\n", true, "service", "start", "api", "cache")
@@ -205,6 +266,72 @@ serve()
 			if b := run("SQL api/sqlite\n", true, "db", "sql", "api", "--database", "lite", "--query", "SELECT * FROM t"); !strings.Contains(b, "(123,)") {
 				t.Fatal(b)
 			}
+		}
+	}
+}
+
+func TestMaintenanceFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "demo.sql")
+	if err := os.WriteFile(file, []byte("SELECT 1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	op := operation{Action: "seed"}
+	op.DB.Seeds.Directory = "."
+	if err := op.prepareMaintenance(dir, false, &bytes.Buffer{}); err != nil || op.SQL != "SELECT 1" || op.Seed != "demo" {
+		t.Fatal(op, err)
+	}
+	op.Action = "reset"
+	op.Factory = true
+	op.DB.Reset = &resetSpec{Script: "demo.sql"}
+	if op.prepareMaintenance(dir, false, &bytes.Buffer{}) == nil {
+		t.Fatal("missing factory script accepted")
+	}
+	op.Factory = false
+	op.DB.Reset.Script = "../outside.sql"
+	if op.prepareMaintenance(dir, false, &bytes.Buffer{}) == nil {
+		t.Fatal("path escape")
+	}
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(t.TempDir(), "outside.sql")
+		if err := os.WriteFile(outside, []byte("SELECT 2"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "link.sql")); err != nil {
+			t.Fatal(err)
+		}
+		op.DB.Reset.Script = "link.sql"
+		if op.prepareMaintenance(dir, false, &bytes.Buffer{}) == nil {
+			t.Fatal("symlink escape")
+		}
+	}
+}
+
+func TestMaintenanceConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  db: {image: postgres:18}\n  cache: {image: redis:8}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := `version: 1
+deploy: {compose: compose.yaml}
+database:
+  db:
+    engine: postgres
+    seeds:
+      datasets:
+        demo: {apply: a.sql, clear: c.sql}
+    reset:
+      script: reset.sql
+      clear_redis: [cache]
+      redis_password_file: /run/password
+      parameters: {app.actor: USER}
+`
+	for _, change := range [][2]string{{"", ""}, {"a.sql", "../a.sql"}, {"c.sql", "a.sql"}, {"reset.sql", "reset.txt"}, {"[cache]", "[db]"}, {"[cache]", "[missing]"}, {"app.actor", "role"}, {"postgres", "mysql"}} {
+		if err := os.WriteFile(filepath.Join(dir, "glx-deploy.yaml"), []byte(strings.Replace(spec, change[0], change[1], 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := parseDeploy(dir, "", map[string]bool{}); (err == nil) != (change[0] == "") {
+			t.Fatal(change, err)
 		}
 	}
 }

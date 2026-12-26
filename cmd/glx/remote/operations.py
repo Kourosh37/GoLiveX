@@ -981,6 +981,233 @@ def apply_restore(db, root, active, op, services, args, source):
     )
 
 
+def maintenance_history(db):
+    if db.engine != "postgres" or not db.sql("SELECT to_regclass('glx_maintenance.events')"):
+        return []
+    return json.loads(
+        db.sql("""
+        SELECT coalesce(json_agg(e ORDER BY id), '[]') FROM
+        (SELECT id, action, dataset, fingerprint, backup, created
+         FROM glx_maintenance.events) e
+    """)
+    )
+
+
+def maintenance_block(text):
+    # Execute through SPI inside an explicit transaction. Even nested procedures
+    # cannot commit part of a refresh. Accept a single conventional wrapper.
+    wrapped = re.fullmatch(r"(?is)(?:\s*--[^\n]*\n)*\s*BEGIN\s*;(.*)\bCOMMIT\s*;\s*", text)
+    if wrapped:
+        text = wrapped.group(1)
+    check(text.strip(), "Empty maintenance SQL")
+    token = secrets.token_hex(16)
+    return f"DO $block{token}$ BEGIN EXECUTE $sql{token}${text}$sql{token}$; END $block{token}$;"
+
+
+def maintenance_parameters(db, params):
+    lines = []
+    for key, name in (params or {}).items():
+        value = db.env.get(name, "")
+        check(
+            re.fullmatch(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*", key)
+            and re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", value),
+            "Missing or invalid maintenance setting from " + name,
+        )
+        lines.append(f"SET LOCAL {key} = '{value}';")
+    return lines
+
+
+def maintenance_redis(row, flush, password_file):
+    command = """file=$1
+    shift
+    if [ -n "$file" ]; then
+        REDISCLI_AUTH=$(cat "$file")
+        export REDISCLI_AUTH
+    elif [ -n "${REDIS_PASSWORD_FILE:-}" ]; then
+        REDISCLI_AUTH=$(cat "$REDIS_PASSWORD_FILE")
+        export REDISCLI_AUTH
+    elif [ -n "${REDIS_PASSWORD:-}" ]; then
+        export REDISCLI_AUTH="$REDIS_PASSWORD"
+    fi
+    exec redis-cli -e -n 0 "$@"
+    """
+    args = ["FLUSHDB", "SYNC"] if flush else ["PING"]
+    result = run_db(["docker", "exec", row["Id"], "sh", "-ec", command, "glx", password_file, *args])
+    check(result == ("OK" if flush else "PONG"), "Redis maintenance failed")
+
+
+def maintenance(db, op, services, args, active, dry, plan, label, events):
+    action = op["Action"]
+    name = op.get("Seed", "")
+    spec = op["DB"]
+    config = spec.get("Seeds") or {}
+    datasets = config.get("Datasets") or {}
+    current = {}
+    for event in events:
+        if event["action"] in ("reset", "factory"):
+            current.clear()
+        if event["action"] == "seed-clear":
+            current.pop(event["dataset"], None)
+        elif event["dataset"]:
+            current[event["dataset"]] = event["fingerprint"]
+    ledger = db.store / "seeds.json"
+    legacy = json.loads(ledger.read_text()) if ledger.exists() else {}
+    if action == "seed-status":
+        report = [label + " · " + spec["Environment"]]
+        for key in sorted(set(datasets) | set(current)):
+            report.append(key + (" · applied · " + current[key] if key in current else " · inactive"))
+        for e in events[-20:]:
+            report.append(f"{e['created']} · {e['action']} {e['dataset']} · backup {e['backup']}")
+        for key, entry in legacy.items():
+            report.append(f"Legacy file record · {entry['Name']} · {key}")
+        return dict(Report=report if len(report) > 1 else report + ["No recorded seeds"])
+    check(db.engine == "postgres", "Managed SQL requires PostgreSQL")
+    reset = action == "reset"
+    factory = op.get("Factory", False)
+    settings = (spec.get("Reset") or {}) if reset else {}
+    check(not factory or (reset and not name and settings.get("Factory")), "Invalid factory reset")
+    check(reset or name, "Missing dataset")
+    check(
+        not name or spec["Environment"] != "production" or config["Allow"], "Production seeds disabled"
+    )
+    statements = []
+    details = []
+    fingerprint = ""
+
+    def script(title, path, sql):
+        _, summary = sql_plan(dict(op, SQL=sql))
+        details.append(f"{title} {path} · {summary} · SHA256 {digest(sql)}")
+        statements.append(maintenance_block(sql))
+
+    if reset:
+        check(settings.get("Script"), "Missing reset script")
+        if not factory:
+            statements.extend(maintenance_parameters(db, settings.get("Parameters")))
+        script(
+            "FACTORY" if factory else "RESET",
+            settings["Factory" if factory else "Script"],
+            op["ResetSQL"],
+        )
+    if name:
+        check(
+            name in datasets and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name),
+            "Invalid dataset",
+        )
+        dataset = datasets[name]
+        statements.extend(maintenance_parameters(db, dataset.get("Parameters")))
+        fingerprint = digest(op["SQL"] + "\0" + op["ClearSQL"])
+        if action == "seed":
+            check(name not in current, "Seed already applied")
+            check(
+                any(e["action"] in ("reset", "factory") or e["dataset"] == name for e in events)
+                or digest(db.name + "\0" + op["SQL"]) not in legacy,
+                "Legacy seed already applied. Review existing data",
+            )
+        if action in ("seed-clear", "seed-refresh"):
+            check(name in current, "No managed application recorded for this dataset")
+            check(
+                current[name] == fingerprint,
+                "Dataset SQL changed. Restore the recorded scripts before cleanup",
+            )
+            script("CLEAR", dataset["Clear"], op["ClearSQL"])
+        if action != "seed-clear":
+            script("APPLY", dataset["Apply"], op["SQL"])
+    writers = []
+    redis = settings.get("Redis") or []
+    password_file = settings.get("RedisPasswordFile", "")
+    for service in settings.get("Stop") or []:
+        check(service in services and service != db.service, "Missing or invalid writer " + service)
+        if services[service]["State"]["Running"]:
+            writers.append(service)
+    for service in redis:
+        check(
+            service in services and services[service]["State"]["Running"] and service != db.service,
+            "Missing or stopped Redis service " + service,
+        )
+        maintenance_redis(services[service], False, password_file)
+    verb = "factory" if factory else action
+    if dry:
+        if reset:
+            details.append("DATA LOSS · review project reset SQL and retained accounts")
+        details.append("Verified PostgreSQL backup required · stop external writers separately")
+        if writers:
+            details.append("Stop and resume: " + ", ".join(writers))
+        if redis:
+            details.append(
+                "Irreversible FLUSHDB 0 after commit (excluded from backup): " + ", ".join(redis)
+            )
+        return plan("\n".join(details), (verb.upper() + " " + label + " " + name).strip())
+
+    backup = None
+    resume = True
+    try:
+        if writers:
+            progress("Stopping writers · " + ", ".join(writers))
+            docker(*args, "stop", *writers, timeout=180)
+        backup = db.backup("pre-" + verb, active)["ID"]
+        sql = [
+            "BEGIN;",
+            "SELECT pg_advisory_xact_lock(1876338081);",
+            "CREATE SCHEMA IF NOT EXISTS glx_maintenance;",
+            """CREATE TABLE IF NOT EXISTS glx_maintenance.events (
+               id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+               action text NOT NULL, dataset text NOT NULL, fingerprint text NOT NULL,
+               backup text NOT NULL, created timestamptz NOT NULL DEFAULT now());""",
+            f"""DO $$ BEGIN IF (SELECT count(*) FROM glx_maintenance.events) <> {len(events)}
+               THEN RAISE EXCEPTION 'Maintenance state changed'; END IF; END $$;""",
+            *statements,
+            f"""INSERT INTO glx_maintenance.events(action,dataset,fingerprint,backup)
+               VALUES ('{verb}','{name}','{fingerprint}','{backup}');""",
+            "COMMIT;",
+        ]
+        progress("Applying trusted maintenance SQL")
+        resume = not redis
+        db.sql("\n".join(sql))
+        for service in redis:
+            progress("Clearing Redis database 0 · " + service)
+            maintenance_redis(services[service], True, password_file)
+        resume = True
+        db.probe()
+    except Exception as exc:
+        if backup:
+            hint = (
+                " Check transaction and Redis before manually resuming writers."
+                if not resume
+                else " Inspect database state."
+            )
+            raise Failure("Maintenance failed. Verified backup " + backup + "." + hint) from exc
+        raise
+    finally:
+        if resume and writers:
+            try:
+                docker(*args, "start", *writers, timeout=180)
+                deadline = time.monotonic() + 90
+                while True:
+                    try:
+                        expected = {k: v for k, v in active.get("Images", {}).items() if k in writers}
+                        verify(db.root, db.root / "docker-compose.yaml", expected, active.get("Checks"))
+                        rows = inventory_services(args)
+                        check(
+                            all(
+                                rows[n]["State"]["Running"]
+                                and rows[n]["State"].get("Health", {}).get("Status", "healthy")
+                                == "healthy"
+                                for n in writers
+                            ),
+                            "Writers unhealthy",
+                        )
+                        break
+                    except Failure:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(2)
+            except Exception as exc:
+                raise Failure(
+                    "Check writer recovery manually. Backup " + (backup or "unavailable")
+                ) from exc
+    return dict(Report=[verb + " completed · emergency backup " + backup], BackupID=backup)
+
+
 def operations(req, stream):
     op = req["Ops"]
     action = op["Action"]
@@ -1008,10 +1235,15 @@ def operations(req, stream):
         revision = digest(
             json.dumps([active, version, env.stat().st_ctime_ns if env.exists() else 0], sort_keys=True)
         )
-        if not req["Dry"] and action not in ("scheduled", "download"):
+        managed = action in ("seed-status", "seed-clear", "seed-refresh", "reset") or (
+            action == "seed" and op["DB"]["Seeds"].get("Datasets")
+        )
+        if not managed and not req["Dry"] and action not in ("scheduled", "download"):
             check(req.get("Expected") == revision, "Deployment or container changed. Review again")
         if action in ("start", "stop", "restart", "status", "logs", "monitor"):
-            check(not pending or action in ("status", "logs", "monitor"), "Resolve pending release first")
+            check(
+                not pending or action in ("status", "logs", "monitor"), "Resolve pending release first"
+            )
             return service_operation(root, op, args, services, revision, req)
         check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9-]*", op["Alias"]), "Invalid database alias")
         if action.startswith("schedule-"):
@@ -1076,6 +1308,14 @@ def operations(req, stream):
                 db.prune()
             return dict(Report=[meta["ID"] + " · " + meta["Checksum"]], BackupID=meta["ID"])
         check(not pending, "Resolve pending release before database changes")
+        if managed:
+            events = maintenance_history(db)
+            revision = digest(revision + json.dumps(events, sort_keys=True))
+            if not req["Dry"]:
+                check(
+                    req.get("Expected") == revision, "Deployment or seed history changed. Review again"
+                )
+            return maintenance(db, op, services, args, active, req["Dry"], plan, label, events)
         if action in ("sql", "seed"):
             readonly, summary = sql_plan(op)
             ledger = db.store / "seeds.json"
