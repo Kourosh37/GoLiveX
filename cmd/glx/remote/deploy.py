@@ -1091,6 +1091,8 @@ def offline_install(req, stream):
 
 
 def dispatch(req, stream):
+    if req["Action"] == "observe":
+        return observe(req)
     if req["Action"] == "snapshot":
         return project_snapshot(req, stream)
     if req.get("Root"):

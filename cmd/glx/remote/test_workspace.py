@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import deploy
 import host
+import observe
 
 
 class InventoryTest(unittest.TestCase):
@@ -109,6 +110,11 @@ class InventoryTest(unittest.TestCase):
                     (root/".env").write_text("KEY=" + root.name)
                 backend, frontend = roots
                 first = release(backend, "one")
+                with patch.object(observe, "trusted"):
+                    sample = observe.observe_sample(dict(Projects={"api": str(backend)}, Policy={"Backups": {}}))
+                    self.assertTrue(sample["checks"]["api/service/app"])
+                    self.assertTrue(sample["checks"]["api/http/app:3000/"])
+                    self.assertNotIn("KEY=", str(sample))
                 second = release(frontend, "one")
                 before = (backend/"images"/"active.json").read_text()
                 self.assertNotEqual(second, release(frontend, "two"))

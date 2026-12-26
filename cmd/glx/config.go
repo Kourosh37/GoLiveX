@@ -22,7 +22,8 @@ type setupOptions struct {
 }
 
 type config struct {
-	Environment string `yaml:"environment,omitempty"`
+	Monitoring  monitorPolicy `yaml:"monitoring,omitempty"`
+	Environment string        `yaml:"environment,omitempty"`
 	Version     int
 	Name        string
 	Server      struct {
@@ -75,6 +76,9 @@ func hostname(s string) bool {
 	return strings.Trim(s, "0123456789.") != ""
 }
 func (c config) validate() error {
+	if _, err := c.Monitoring.normalized(c.Projects); err != nil {
+		return err
+	}
 	switch {
 	case c.Environment != "" && (!label.MatchString(c.Environment) || !candidateEnv(".env."+c.Environment)):
 		return errors.New("invalid environment name")

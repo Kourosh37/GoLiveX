@@ -50,6 +50,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	Observations                              []json.RawMessage
 	Commit                                    string
 	BackupID, Filename, Checksum              string
 	Metadata                                  json.RawMessage
@@ -85,6 +86,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Observation                                                   *observation            `json:",omitempty"`
 	Snapshot                                                      *snapshotRequest        `json:",omitempty"`
 	ProjectName                                                   string                  `json:",omitempty"`
 	Ops                                                           *operation              `json:",omitempty"`
@@ -146,7 +148,13 @@ func connect(c config, file string) (connection, error) {
 // Frame helper and request separately from binary image data. No secrets in argv.
 func (s connection) call(ctx context.Context, action string, r rollout, body io.Reader) (remoteState, error) {
 	var result remoteState
-	script := hostScript + "\n" + deployScript + "\n" + operationsScript + "\n" + snapshotScript + "\nserve()\n"
+	script := hostScript + "\n" + deployScript + "\n"
+	if action == "observe" {
+		script += observationScript
+	} else {
+		script += operationsScript + "\n" + snapshotScript
+	}
+	script += "\nserve()\n"
 	bootstrap := fmt.Sprintf("import sys;helper=sys.stdin.buffer.read(%d);exec(helper)", len(script))
 	command := "python3 -I -c '" + bootstrap + "'"
 	if s.user != "root" {
