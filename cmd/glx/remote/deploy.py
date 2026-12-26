@@ -1091,6 +1091,8 @@ def offline_install(req, stream):
 
 
 def dispatch(req, stream):
+    if req["Action"] == "adopt":
+        return adopt_action(req["Adopt"])
     if req["Action"] == "security":
         return security_action(req)
     if req["Action"] == "observe":
@@ -1189,6 +1191,13 @@ def dispatch(req, stream):
             check(state["Free"] > req["Upload"]["Size"]*2 + req["Upload"]["Bytes"], "Insufficient Docker space")
             receive(root, req, stream)
         elif action == "activate":
+            marker = read(root/"images"/"adoption.json")
+            check(marker or not req.get("Adoption"), "Missing adoption journal")
+            if marker:
+                state = json.loads(marker)
+                check(state["phase"] == "complete" or
+                      (state["phase"] == "copied" and state["id"] == req.get("Adoption")),
+                      "Adoption in progress. Run glx adopt status")
             guard = lock(root.parent, wait=True) if req.get("Bindings") else contextlib.nullcontext()
             with guard:
                 if req.get("Bindings"):

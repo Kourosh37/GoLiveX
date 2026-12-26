@@ -4,6 +4,8 @@ Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local
 
 Use [server profiles](fleet.md) to target one host, deploy an environment group or promote verified images. Check `glx server current` before making changes. A project with `env_file` configured merges local runtime keys during deployment.
 
+For existing servers, see [adoption and recovery](adoption.md) before choosing remote paths or changing the proxy.
+
 ## Starting without Docker files
 
 Deployment expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Start with [glx analyze](analyze.md) in v0.6.0 to discover project requirements. Use [glx dockerize](dockerize.md) for generation and verification. Use [reviewed import and readiness checks](environment.md) to prepare a separate production file and deploy with `--env-file`.

@@ -33,6 +33,10 @@ var deployScript string
 var operationsScript string
 
 type deployOptions struct {
+	adoptionConfig string
+	adoption       string
+	beforeActivate func() error
+
 	targets                             []string
 	hostParallel                        int
 	promotion                           *promotion
@@ -87,6 +91,8 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Adopt                                                         *adoptRequest           `json:",omitempty"`
+	Adoption                                                      string                  `json:",omitempty"`
 	Security                                                      *securityRequest        `json:",omitempty"`
 	Observation                                                   *observation            `json:",omitempty"`
 	Snapshot                                                      *snapshotRequest        `json:",omitempty"`
@@ -151,7 +157,9 @@ func connect(c config, file string) (connection, error) {
 func (s connection) call(ctx context.Context, action string, r rollout, body io.Reader) (remoteState, error) {
 	var result remoteState
 	script := hostScript + "\n" + deployScript + "\n"
-	if action == "observe" {
+	if action == "adopt" {
+		script += adoptScript
+	} else if action == "observe" {
 		script += observationScript
 	} else if action == "security" {
 		script += securityScript
@@ -175,7 +183,7 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		body = strings.NewReader("")
 	}
 	timeout := 30 * time.Minute
-	if r.Snapshot != nil || r.Ops != nil && r.Ops.Follow {
+	if r.Adopt != nil || r.Snapshot != nil || r.Ops != nil && r.Ops.Follow {
 		timeout = 24 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -301,6 +309,9 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if e != nil {
 		return e
 	}
+	if o.adoptionConfig != "" && fingerprint(c) != o.adoptionConfig {
+		return errors.New("workspace changed during adoption")
+	}
 	order, targets, e := c.selectedTargets(file, project, o.withDeps)
 	if e != nil {
 		return e
@@ -365,7 +376,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return e
 		}
 		d := j.spec
-		j.req = rollout{ProjectName: name, Databases: d.Databases, Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}
+		j.req = rollout{Adoption: o.adoption, ProjectName: name, Databases: d.Databases, Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}
 		for _, n := range order {
 			j.req.Roots = append(j.req.Roots, c.Projects[n].Remote)
 		}
@@ -439,6 +450,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		j.state, e = s.call(ctx, "inspect", j.req, nil)
 		if e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
+		}
+	}
+	for _, j := range jobs {
+		if c.Projects[j.name].Adopt != nil && o.adoption == "" && j.state.Active == "" && !o.dry {
+			return fmt.Errorf("%s has a legacy source. Use glx adopt apply for the first release", j.name)
 		}
 	}
 	if e = allocatePorts(jobs, taken); e != nil {
@@ -559,6 +575,20 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	}
 	for _, cert := range certs {
 		if _, e = s.call(ctx, "cert-install", rollout{Cert: cert}, nil); e != nil {
+			return e
+		}
+	}
+	if o.beforeActivate != nil {
+		// Stage every image while legacy writers are still available.
+		for _, j := range jobs {
+			for _, a := range j.uploads {
+				if e = j.upload(ctx, s, a); e != nil {
+					return e
+				}
+			}
+			j.uploads = nil
+		}
+		if e = o.beforeActivate(); e != nil {
 			return e
 		}
 	}

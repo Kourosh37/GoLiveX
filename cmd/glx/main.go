@@ -56,7 +56,7 @@ func root(ctx context.Context) *cobra.Command {
 	d.MarkFlagsMutuallyExclusive("install", "remote")
 	addRemoteCommands(r, ctx, &file)
 	addWorkspaceCommands(r, ctx, &file)
-	r.AddCommand(certCommand(ctx, &file), offlineCommand(ctx, &file))
+	r.AddCommand(adoptCommand(ctx, &file), certCommand(ctx, &file), offlineCommand(ctx, &file))
 	addReleaseCommands(r, ctx, &file)
 	addOperations(r, ctx, &file)
 	addSnapshots(r, ctx, &file)

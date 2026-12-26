@@ -160,6 +160,7 @@ func initialize(ctx context.Context, file string) error {
 	}
 	if err = create(file, c); err == nil {
 		fmt.Printf("✓ Created %s · %d service(s)\n", file, len(c.Projects))
+		fmt.Println("Already deployed here? Run glx adopt scan before setup. Use fresh GLX remote directories.")
 	}
 	return err
 }

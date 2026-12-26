@@ -42,8 +42,9 @@ type config struct {
 	Projects map[string]project
 }
 type project struct {
-	EnvFile      string   `yaml:"env_file,omitempty"`
-	Requires     []string `yaml:"requires,omitempty"`
+	Adopt        *legacySource `yaml:"adopt,omitempty"`
+	EnvFile      string        `yaml:"env_file,omitempty"`
+	Requires     []string      `yaml:"requires,omitempty"`
 	Path, Remote string
 	Domain       string      `yaml:"domain,omitempty"`
 	Routes       *[]endpoint `yaml:"routes,omitempty"`
@@ -131,8 +132,18 @@ func (c config) validate() error {
 			return fmt.Errorf("projects.%s.remote: choose a unique /opt/<directory> other than /opt/caddy", name)
 		}
 		seen[p.Remote] = true
+		if p.Adopt != nil {
+			if err := p.Adopt.validate(p); err != nil {
+				return fmt.Errorf("projects.%s.adopt: %w", name, err)
+			}
+		}
 		if err := c.validateProject(p); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	for name, p := range c.Projects {
+		if p.Adopt != nil && seen[p.Adopt.Root] {
+			return fmt.Errorf("projects.%s.adopt.root overlaps a GLX destination", name)
 		}
 	}
 	_, err := c.order("", true)

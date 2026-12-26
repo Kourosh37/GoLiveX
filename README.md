@@ -104,6 +104,8 @@ Run `glx ci init` from a trusted checkout, review the generated pipeline, then t
 
 ### Project configuration
 
+Already running on the server? The development build adds [deployment adoption](docs/adoption.md). Choose fresh remote paths in `glx init` and run `glx adopt scan` before setup.
+
 Run `glx init` from your workspace. Select [first-time password login](docs/ssh-init.md) to create and verify a dedicated key, or keep an existing key or agent. Choose Caddy for automatic HTTPS or select None to omit the domain. Add each service separately. Use the arrow keys to select, Enter to confirm and Ctrl+C to cancel. Existing files are preserved. Pass `-c staging.yaml` to choose another file.
 
 ```yaml
