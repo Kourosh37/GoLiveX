@@ -2,11 +2,11 @@
 
 ## Current checkpoint
 
-The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The next feature phase is [read-only project analysis](project-preparation.md).
+The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The v0.6.0 development build adds [read-only project analysis](analyze.md). Continue with [Docker generation and verification](project-preparation.md) in v0.7.0.
 
 The WhiteLand comparison, schema and initial engine are complete. Local checks covered the Go race suite, vet, Python tests, Docker integration, offline CI and six cross-builds. A temporary two-project fixture used real Docker with simulated SSH. Updating only the frontend preserved the backend environment, Compose file and active release. Caddy accepted a generated configuration.
 
-**Before publishing v0.5.0**, verify real SSH and noninteractive sudo on disposable hosts, ARM64 execution, cross-platform image transfer, public TLS and routed health checks. Exercise interruption and recovery against the checklist below. Keep the existing deploy clients operational. Do not deploy to production, run real migrations or publish a release as part of development.
+**Deployment verification still to confirm** — verify real SSH and noninteractive sudo on disposable hosts, ARM64 execution, cross-platform image transfer, public TLS and routed health checks. Exercise interruption and recovery against the checklist below. Keep the existing deploy clients operational. Do not deploy to production, run real migrations or publish a release as part of development.
 
 ## Starting a new session
 

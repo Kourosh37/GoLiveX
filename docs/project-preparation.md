@@ -1,10 +1,10 @@
 # From a local project to production
 
-This plan covers v0.6.0 through v0.9.0. Command names below are proposals. See the [deployment guide](deployment.md) for commands available in the v0.5 preview.
+The v0.6.0 development build implements [glx analyze](analyze.md). Commands for v0.7.0 through v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
-Start with `glx analyze` in a checkout that runs locally without Docker. The first release should work offline without Docker, SSH, a workspace file or an AI provider. Reuse detection from [local CI](local-ci.md) where applicable. Keep discovery independent of file generation and command execution.
+The CLI calls `internal/analyze.Scan` and emits version 1 reports. Use the structured report as input to future generation. Keep discovery independent of file generation and command execution. Recheck ambiguous findings before generating files.
 
 - Locate application roots, including nested workspaces. Inspect manifests, lockfiles, runtime constraints, source references, framework configuration, database schemas and existing container files.
 - Identify build and start commands, package managers, ports, bind addresses, workers, scheduled jobs, health endpoints, migrations, persistent paths and dependencies such as databases, caches and object storage.
@@ -14,13 +14,15 @@ Start with `glx analyze` in a checkout that runs locally without Docker. The fir
 
 For example, a database driver and a schema can identify PostgreSQL. They cannot establish whether the user wants a managed database or a new container. Report that choice before generating services.
 
-### First implementation and acceptance tests
+### Regression and acceptance tests
 
 Begin with disposable Node.js, Python and Go fixtures, plus a mixed monorepo and an unsupported project. Include an app listening on localhost, missing deployment files, conflicting lockfiles, a database URL and an environment key referenced only in code.
 
 Verify stable output across repeated runs, correct attribution to each application, actionable missing-file reports and explicit uncertainty for unsupported cases. Test with Docker and network access unavailable. Confirm the tree is unchanged, project scripts did not run and synthetic secret values never appear in output or errors.
 
 ## v0.7.0 — Docker generation and verification
+
+Resume here after v0.6.0. Start with a disposable project without Docker files. Review [analysis limitations](analyze.md) and [the production Compose subset](deployment.md#project-files). Plan from structured facts and issues rather than parsing terminal output. A partial scan or ambiguous runtime needs review before generating an executable command.
 
 `glx dockerize` should present a diff for a Dockerfile, .dockerignore, production Compose, glx-deploy.yaml and a value-free environment example. Offer development Compose separately. Preserve manual edits, require confirmation before replacement and avoid changes on a second identical run.
 
