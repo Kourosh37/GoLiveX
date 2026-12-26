@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.13.0 development build adds [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.14.0 development build adds [monitoring history, uptime and alerts](docs/monitoring.md). It includes [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -148,6 +148,18 @@ glx promote api staging production --dry-run
 
 See the [multi-server guide](docs/fleet.md) for setup, promotion prerequisites, failure handling and Caddy backend pools.
 
+### Monitoring and alerts
+
+```sh
+glx observe collect --server staging
+glx observe history --server staging --since 12h
+glx observe uptime --all
+glx observe alerts --all --json
+glx observe enable --server staging --dry-run
+```
+
+See [monitoring](docs/monitoring.md) for the optional server timer, alert thresholds, backup age checks and private HTTPS webhook.
+
 ### Diagnostics
 
 Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
@@ -193,8 +205,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.13.0 -m "GoLiveX v0.13.0"
-git push origin v0.13.0
+git tag -a v0.14.0 -m "GoLiveX v0.14.0"
+git push origin v0.14.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -251,7 +263,7 @@ The next phase focuses on managing multiple hosts and environments.
 | v0.11.0 | [Database operations](docs/databases.md), [service lifecycles, logs and monitoring](docs/services.md) |
 | v0.12.0 | [Encrypted project backups, recovery and migration between hosts](docs/project-backups.md) |
 | v0.13.0 | [Server profiles, environments, coordinated deployments and image promotion](docs/fleet.md) |
-| v0.14.0 | Advanced monitoring, resource history, uptime and alerts |
+| v0.14.0 | [Resource history, health probes, uptime and incident notifications](docs/monitoring.md) |
 | v0.15.0 | Server hardening, firewall and SSH access management, container and secret checks |
 | v0.16.0 | Interactive terminal dashboard for projects, hosts, live metrics and actions |
 | v0.17.0 | Performance and reliability, failure recovery, load tests and compatibility |

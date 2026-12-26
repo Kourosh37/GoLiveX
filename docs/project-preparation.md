@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.13.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.14.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -55,10 +55,13 @@ Review the [disaster recovery guide](project-backups.md). Secure the recovery pa
 
 Review [profiles, promotion and backend failover](fleet.md). Compare environment keys and preview the target group before activation. Test partial failures and recovery on disposable hosts.
 
+## v0.14.0 — Health history and alerts
+
+Review [resource history, uptime and alert delivery](monitoring.md). Collect a sample, check service probes and set backup age limits before enabling the systemd timer.
+
 ## Remaining milestones
 
-1. **v0.14.0** adds resource history, uptime checks and notifications for service failures, disk pressure, certificate expiry and missed backups.
-2. **v0.15.0** covers SSH and firewall hardening, permission checks, secrets and container isolation.
-3. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
-4. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
-5. **v1.0.0** targets a stable public release.
+1. **v0.15.0** covers SSH and firewall hardening, permission checks, secrets and container isolation.
+2. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
+3. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
+4. **v1.0.0** targets a stable public release.
