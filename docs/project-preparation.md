@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.8.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). Commands for v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.9.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -32,9 +32,16 @@ See [Production environments and readiness](environment.md) for import, diff, ch
 
 ## v0.9.0 — Multiple projects on one host
 
-Extend current alphabetical deployments and named selection with `glx scan`, explicit dependency ordering and cycle detection. Plan unique service identities, isolated networks, persistent data and environments, shared Caddy routes and host port allocation. Share databases or caches only by explicit choice.
+See [workspaces](workspaces.md) for discovery, dependencies, explicit service sharing, capacity, port allocation, routing and activation summaries. The opt-in Docker integration check uses a cached python:3.12-slim-bookworm image and two disposable stacks.
 
-`glx server capacity` should distinguish measured CPU, memory and disk usage from projected demand. Test a frontend-only update with overlapping internal ports and confirm unrelated containers, routes, data and credentials remain unchanged. Report completed and skipped projects after partial failure.
+```sh
+GLX_TEST_DOCKER=1 python3 -B -m unittest discover -s cmd/glx/remote
+GLX_TEST_DOCKER=1 go test -count=1 -race ./...
+```
+
+## v0.10.0 — Incremental transfer and rollback
+
+Preserve active release metadata, environment stamps, network ownership, port allocations and unrelated Caddy routes. Test interrupted transfers and rollback compatibility on disposable workloads. Require an explicit recovery plan for migrations and changed credentials.
 
 ## Optional analysis extensions
 

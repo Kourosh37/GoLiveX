@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.8.0 development build adds [environment import and production readiness](docs/environment.md) alongside [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.9.0 development build adds [multi-project workspaces](docs/workspaces.md) to [environment import and production readiness](docs/environment.md) alongside [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -47,6 +47,7 @@ The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
 
 ```sh
 glx help                 # Explore the CLI
+glx scan --recursive     # Discover workspace applications
 glx analyze              # Inspect a project offline without running it
 glx analyze --verbose    # Show evidence and deployment recommendations
 glx dockerize --dry-run  # Preview Docker and deployment files
@@ -59,6 +60,9 @@ glx env import api --from .env.production --dry-run
 glx fix api --env-file .env.production
 glx check api --env-file .env.golivex
 glx deploy api --env-file .env.golivex --dry-run
+glx project list         # Show dependency order
+glx server scan          # Inspect workloads and host listeners
+glx server capacity --plan
 glx deploy --dry-run     # Inspect selected releases over SSH
 glx deploy api           # Build and activate one project
 glx config validate      # Check the schema without contacting a server
@@ -160,8 +164,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.8.0 -m "GoLiveX v0.8.0"
-git push origin v0.8.0
+git tag -a v0.9.0 -m "GoLiveX v0.9.0"
+git push origin v0.9.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -205,7 +209,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-The next phase focuses on [multiple projects on one host](docs/project-preparation.md#v090--multiple-projects-on-one-host).
+The next phase focuses on incremental transfers and compatible rollbacks.
 
 | Version | Priority |
 | --- | --- |
@@ -213,7 +217,7 @@ The next phase focuses on [multiple projects on one host](docs/project-preparati
 | v0.6.0 | [Analyze projects](docs/analyze.md) and explain deployment blockers |
 | v0.7.0 | [Generate and verify Docker files](docs/dockerize.md) with local prerequisite checks |
 | v0.8.0 | [Import existing environment files and check production readiness](docs/environment.md) |
-| v0.9.0 | Discover projects and coordinate resources, routing and dependencies on one host |
+| v0.9.0 | [Discover projects and coordinate resources, routing and dependencies on one host](docs/workspaces.md) |
 | v0.10.0 | Transfer incremental changes and roll back compatible releases |
 | v0.11.0 | Manage service lifecycles, logs and monitoring |
 | v0.12.0 | Back up, restore and migrate between hosts |

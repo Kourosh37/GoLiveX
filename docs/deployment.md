@@ -44,7 +44,7 @@ services:
     volumes: ["./data/redis:/data"]
 ```
 
-Set either a build per service or a literal image. The context defaults to the project root and the Dockerfile path is relative to that context. Omit target for the final stage. Production Compose accepts only services with image, command list, restart, ports, volumes under ./data, environment map, env_file list containing .env, depends_on list and healthcheck with test list, interval, timeout and retries. GoLiveX owns networks and image tags. Use only public configuration in YAML and Dockerfiles. Never put secrets into commands or images.
+Set either a build per service or a literal image. The context defaults to the project root and the Dockerfile path is relative to that context. Omit target for the final stage. Production Compose accepts only services with image, command list, restart, cpus, mem_limit, ports, volumes under ./data, environment map, env_file list containing .env, depends_on list and healthcheck with test list, interval, timeout and retries. GoLiveX owns networks and image tags. Use only public configuration in YAML and Dockerfiles. Never put secrets into commands or images.
 
 For a separate frontend project serving the same domain, use a different remote root, a Compose service named web with its own image, and this deployment file.
 
@@ -76,7 +76,7 @@ Push and pull refuse conflicting destinations unless given `--force`. Edit valid
 
 ## Execution
 
-- `glx deploy` processes projects alphabetically. Use explicit named deployments for other dependency orders. All selected inputs, CI gates, inspections and local packaging finish before uploading. The first failure stops the run. Verified earlier projects remain active.
+- `glx deploy` follows [workspace dependencies](workspaces.md). Use `--with-deps` with a named project or `--parallel 3` for independent branches. The summary distinguishes failures, skipped dependents, verified and unchanged projects.
 - `--dry-run` inspects Docker, the host and active releases. Image counts are estimates. Actual compressed bytes are measured during packaging. No source, secrets or artifacts are uploaded during inspection.
 - Ordinary deployment works without CI. `--local-ci` runs full checks before SSH and conflicts with dry-run and require-ci. `--require-ci` inspects the latest full success against the captured source, pipeline, CI image IDs and matching offline mode. Retry, partial, failed, cancelled and no-cache results do not qualify. History is editable local evidence. It does not attest to external dependencies, deployment base images or remote secrets.
 - The build uses a private snapshot with [CI file selection](local-ci.md). Include the deployment file, Compose, Dockerfile and all build inputs in that selection. Excluded files cannot be copied into builds. Worktree changes after capture apply on the next run.
