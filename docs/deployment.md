@@ -1,4 +1,4 @@
-# Deployment preview for v0.10.0
+# Deployment preview for v0.11.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
@@ -83,6 +83,10 @@ Push and pull refuse conflicting destinations unless given `--force`. Edit valid
 - Use `--server-offline` for local builds with a disconnected server or `--offline` for cached target images on a disconnected workstation. See [offline HTTPS and package preparation](offline-https.md) before deploying routes.
 - `--force` recreates unchanged containers and rebuilds online. Already applied migration fingerprints are skipped. Pin third-party references and refresh local tags deliberately.
 - Missing images use verified compressed chunks. Use `--resume` to reuse a local archive manifest. Docker IDs must survive save/load.
+
+## Service and database operations
+
+Inspect [services and live logs](services.md). Configure [native database backups](databases.md) before deploying migrations and rehearse a restore on a disposable copy.
 
 ## Recovery
 

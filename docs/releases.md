@@ -52,7 +52,9 @@ deploy:
     backward_compatible: false
 ```
 
-Commands run via the service shell before activation. Write backups to durable mounted storage or a trusted external destination. Verify restore independently. A failed backup stops migration and restores the original environment file. A successful exit cannot prove backup integrity.
+An enabled [native pre-migration backup](databases.md) can also satisfy the required backup policy. If both are configured, both must succeed.
+
+Custom commands run via the service shell before activation. Write backups to durable mounted storage or a trusted external destination. Verify restore independently. A failed backup stops migration and restores the original environment file. A successful exit cannot prove backup integrity.
 
 The migration ledger fingerprints configuration and captured files under paths, or all captured files if omitted. Include every migration input. Previously applied fingerprints are skipped even with `--force`. Keep scripts idempotent and safe alongside existing writers. Set backward_compatible only when the old application can use the migrated database.
 

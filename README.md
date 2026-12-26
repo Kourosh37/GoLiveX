@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.10.0 development build supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.11.0 development build adds [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -65,6 +65,12 @@ glx server scan          # Inspect workloads and host listeners
 glx server capacity --plan
 glx deploy --dry-run     # Inspect selected releases over SSH
 glx deploy api           # Build and activate one project
+glx db list              # Inspect managed database services
+glx db backup api --download --compress
+glx db backups api
+glx service status api
+glx logs api --tail 100
+glx monitor api
 glx config validate      # Check the schema without contacting a server
 glx config show          # Print normalized YAML
 glx config edit          # Validate an edited copy before replacing the original
@@ -166,8 +172,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.10.0 -m "GoLiveX v0.10.0"
-git push origin v0.10.0
+git tag -a v0.11.0 -m "GoLiveX v0.11.0"
+git push origin v0.11.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -211,7 +217,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-The next phase focuses on service lifecycle commands, logs and monitoring.
+The next phase focuses on whole-project backup and host migration.
 
 | Version | Priority |
 | --- | --- |
@@ -221,7 +227,7 @@ The next phase focuses on service lifecycle commands, logs and monitoring.
 | v0.8.0 | [Import existing environment files and check production readiness](docs/environment.md) |
 | v0.9.0 | [Discover projects and coordinate resources, routing and dependencies on one host](docs/workspaces.md) |
 | v0.10.0 | [Offline HTTPS](docs/offline-https.md), [incremental transfers and compatible rollback](docs/releases.md) |
-| v0.11.0 | Manage service lifecycles, logs and monitoring |
+| v0.11.0 | [Database operations](docs/databases.md), [service lifecycles, logs and monitoring](docs/services.md) |
 | v0.12.0 | Back up, restore and migrate between hosts |
 | v0.13.0 | Manage multiple hosts and environments |
 | v1.0.0 | Stable public release |
