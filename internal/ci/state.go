@@ -34,10 +34,10 @@ func excluded(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		part = strings.ToLower(part)
 		switch part {
-		case ".git", ".golivex", ".npmrc", ".netrc", ".docker", ".kube", ".gnupg", "node_modules", ".venv", "__pycache__", ".ssh", ".aws", "id_rsa", "id_ed25519":
+		case ".git", ".golivex", "certs", "certificates", ".npmrc", ".netrc", ".docker", ".kube", ".gnupg", "node_modules", ".venv", "__pycache__", ".ssh", ".aws", "id_rsa", "id_ed25519":
 			return true
 		}
-		if strings.HasPrefix(part, ".env") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") {
+		if strings.HasPrefix(part, ".env") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") {
 			return true
 		}
 	}
@@ -338,4 +338,11 @@ func RequireFull(ctx context.Context, dir, work, source string, offline bool) er
 		return fmt.Errorf("CI images or execution mode changed")
 	}
 	return nil
+}
+
+// DeploymentSnapshot returns hashes of the same captured bytes used for the build.
+func DeploymentSnapshot(ctx context.Context, dir, dest string) (string, map[string]string, error) {
+	m := map[string]string{}
+	hash, e := capture(ctx, dir, dest, m)
+	return hash, m, e
 }

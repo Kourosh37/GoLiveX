@@ -181,6 +181,10 @@ const ignore = `**/.git
 **/.gnupg
 **/*.pem
 **/*.key
+**/*.p12
+**/*.pfx
+**/certs
+**/certificates
 **/id_rsa
 **/id_ed25519
 **/credentials.json

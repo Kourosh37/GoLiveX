@@ -103,6 +103,11 @@ class InventoryTest(unittest.TestCase):
                 second = release(frontend, "one")
                 before = (backend/"images"/"active.json").read_text()
                 self.assertNotEqual(second, release(frontend, "two"))
+                rollback = dict(Root=str(frontend), Domain="", Action="rollback", Target="", Dry=True)
+                preview = deploy.dispatch(rollback, None)
+                deploy.dispatch(dict(rollback, Dry=False, Expected=preview["Revision"]), None)
+                self.assertEqual(json.loads((frontend/"images"/"active.json").read_text())["Release"], "one")
+                deploy.dependency(frontend)
                 self.assertEqual(first, deploy.compose(backend, backend/"docker-compose.yaml", "ps", "-q", "app"))
                 self.assertEqual(before, (backend/"images"/"active.json").read_text())
                 for root in roots:

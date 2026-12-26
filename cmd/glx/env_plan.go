@@ -364,11 +364,11 @@ func deployEnvironment(ctx context.Context, j *job, s connection, o deployOption
 	plan := planEnvironment(values, old, j.spec, j.stack, planOptions{replace: o.replaceEnv})
 	for _, key := range slices.Sorted(maps.Keys(src)) {
 		if kinds[key] != "" {
-			fmt.Println("  skip", key, kinds[key])
+			fmt.Fprintln(os.Stderr, "  skip", key, kinds[key])
 		}
 	}
 	for _, c := range plan.changes {
-		fmt.Println("  env", c)
+		fmt.Fprintln(os.Stderr, "  env", c)
 	}
 	if len(plan.missing) > 0 {
 		return fmt.Errorf("missing runtime keys: %s", strings.Join(plan.missing, ", "))

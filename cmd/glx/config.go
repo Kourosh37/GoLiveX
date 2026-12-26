@@ -31,9 +31,10 @@ type config struct {
 		Setup      setupOptions `yaml:"setup,omitempty"`
 	}
 	Proxy struct {
-		Type   string
-		Domain string `yaml:"domain,omitempty"`
-		HTTPS  string `yaml:"https,omitempty"`
+		Type         string
+		Domain       string            `yaml:"domain,omitempty"`
+		HTTPS        string            `yaml:"https,omitempty"`
+		Certificates []certificateSpec `yaml:"certificates,omitempty"`
 	}
 	Projects map[string]project
 }
@@ -92,12 +93,12 @@ func (c config) validate() error {
 		if !hostname(c.Proxy.Domain) || !strings.Contains(c.Proxy.Domain, ".") {
 			return errors.New("proxy.domain: use a domain such as app.example.com")
 		}
-		if c.Proxy.HTTPS != "auto" {
-			return errors.New("proxy.https: use auto")
+		if err := c.validateTLS(); err != nil {
+			return err
 		}
 	case c.Proxy.Type != "none":
 		return errors.New("proxy.type: choose caddy or none")
-	case c.Proxy.Domain != "" || c.Proxy.HTTPS != "":
+	case c.Proxy.Domain != "" || c.Proxy.HTTPS != "" || len(c.Proxy.Certificates) > 0:
 		return errors.New("proxy: remove domain and https when type is none")
 	}
 	if zone := c.Server.Setup.Timezone; zone != "" {

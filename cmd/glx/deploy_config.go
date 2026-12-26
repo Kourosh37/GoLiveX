@@ -15,10 +15,19 @@ import (
 
 type buildSpec struct{ Context, Dockerfile, Target string }
 type endpoint struct {
+	TLS                   string `yaml:"-" json:",omitempty"`
+	Slot                  string `yaml:"-" json:",omitempty"`
 	Service, Path, Domain string
 	Port                  int
 }
-type migration struct{ Service, Command string }
+type migration struct {
+	Service, Command string
+	Backup           string   `yaml:"backup,omitempty"`
+	BackupCommand    string   `yaml:"backup_command,omitempty"`
+	Rollback         string   `yaml:"rollback,omitempty"`
+	Compatible       bool     `yaml:"backward_compatible,omitempty"`
+	Paths            []string `yaml:"paths,omitempty"`
+}
 type deployment struct {
 	Compose            string
 	Builds             map[string]buildSpec
@@ -157,6 +166,16 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 	}
 	if m := d.Migrations; m != nil && (!has(m.Service) || strings.TrimSpace(m.Command) == "") {
 		return d, p, errors.New("invalid migration")
+	}
+	if m := d.Migrations; m != nil {
+		if m.Backup != "" && m.Backup != "required" || m.Backup == "required" && strings.TrimSpace(m.BackupCommand) == "" {
+			return d, p, errors.New("migrations.backup: required needs backup_command")
+		}
+		for _, v := range m.Paths {
+			if !filepath.IsLocal(v) || path.Clean(v) != v {
+				return d, p, errors.New("invalid migration path")
+			}
+		}
 	}
 	if proj.Routes != nil {
 		d.Routes = *proj.Routes

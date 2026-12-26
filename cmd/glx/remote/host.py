@@ -32,6 +32,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/certs:/data
+      - ./certificates:/certificates:ro
       - ./data/config:/config
     networks: [edge]
 networks:
@@ -241,11 +242,11 @@ def proxy(action):
             print("✓ Caddy", verb)
 
 
-def start_proxy():
-    require(COMPOSE.read_text() == STACK, "Caddy Compose file changed")
+def start_proxy(offline=False):
+    require(COMPOSE.read_text() in (STACK, STACK.replace("      - ./certificates:/certificates:ro\n", "")), "Caddy Compose file changed")
     trusted(CADDY / ".env")
     run("docker", "compose", "--project-directory", str(CADDY), "-f", str(COMPOSE),
-        "up", "-d", "--pull", "missing", timeout=360)
+        "up", "-d", "--pull", "never" if offline else "missing", timeout=360)
     proxy("proxy validate")
 
 
@@ -294,6 +295,10 @@ def inspect(r):
         add("Create and persist 2 GiB swap", add_swap)
 
     installed = shutil.which("docker")
+    if r.get("Offline"):
+        require(r["Domain"] == "" or r.get("HTTPS") != "auto", "Offline setup needs manual, internal or off HTTPS")
+        require(installed and run("docker", "compose", "version", optional=True), "Run glx offline install with Docker and Compose first")
+        require(not any("via APT" in title for title in steps), "Missing time synchronization packages for offline setup")
     compose = installed and run("docker", "compose", "version", optional=True)
     ready = installed and run("systemctl", "is-active", "docker", optional=True) == "active"
     if not installed or not compose or not ready:
@@ -309,6 +314,9 @@ def inspect(r):
         add("Enable and start Docker", run, "systemctl", "enable", "--now", "docker", timeout=120)
     if r["Docker"] and r["Rotation"] and rotation():
         add("Set log rotation defaults and restart Docker (may interrupt containers)", configure_logs)
+    if r.get("Offline") and r["Domain"]:
+        require(ready and run("docker", "image", "inspect", IMAGE, "--format", "{{.Id}}", optional=True),
+                "Load caddy:2-alpine first with glx offline install")
     if ready:
         run("docker", "info", "--format", "{{.ServerVersion}}")
     if not ready or not network_exists():
@@ -332,13 +340,18 @@ def inspect(r):
 
     if r["Domain"]:
         directory(CADDY)
-        for sub in ("images", "data", "data/certs", "data/config"):
+        for sub in ("images", "data", "data/certs", "data/config", "certificates"):
             directory(CADDY/sub)
         trusted(COMPOSE)
         trusted(SITE)
         domain = r["Domain"]
         site = f'{MARK}\n{domain} {{\n    respond "Service unavailable" 503\n}}\n'
-        if COMPOSE.exists() and COMPOSE.read_text() != STACK:
+        mode = r.get("HTTPS") or "auto"
+        if mode != "auto":
+            site = MARK + "\n:80 {\n    respond \"Service unavailable\" 503\n}\n"
+        legacy = STACK.replace("      - ./certificates:/certificates:ro\n", "")
+        upgrade = COMPOSE.exists() and COMPOSE.read_text() == legacy and mode == "manual"
+        if COMPOSE.exists() and COMPOSE.read_text() not in (STACK, legacy):
             require(ready and container(), "Existing Caddy stack is unmanaged and not running. Start it manually")
             print("Keeping existing Caddy stack unchanged", file=sys.stderr)
         else:
@@ -351,13 +364,17 @@ def inspect(r):
                 add("Create HTTPS placeholder for " + domain, write, SITE, site)
             if not COMPOSE.exists():
                 add("Create standalone Caddy Compose file", write, COMPOSE, STACK)
-            if ready and container():
+            if upgrade:
+                add("Mount read-only TLS directory and recreate managed Caddy", write, COMPOSE, STACK)
+                add("Restart Caddy with certificate mount", start_proxy, True)
+            elif ready and container():
                 require(SITE.exists() and COMPOSE.exists(), "Running Caddy is missing its host files")
             else:
                 if not ready or not container(False):
                     busy = run("ss", "-H", "-lntu", "sport = :80 or sport = :443")
                     require(not busy, "Caddy needs ports 80/443. Review existing listeners first")
-                add("Start Caddy on 80/443 (pull image if missing, request TLS)", start_proxy)
+                add("Start Caddy on 80/443 (pull image if missing, request TLS)" if mode == "auto"
+                    else "Start Caddy with cached image on 80/443", start_proxy, mode != "auto")
     return steps
 
 

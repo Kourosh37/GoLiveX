@@ -54,6 +54,8 @@ func sshArgs(c config, file string, interactive bool) ([]string, error) {
 }
 
 type request struct {
+	Offline                        bool
+	HTTPS                          string
 	Action, Domain, Timezone, Swap string
 	Docker, Rotation               bool
 	Dirs, Approved                 []string
@@ -61,7 +63,7 @@ type request struct {
 
 func makeRequest(c config, action string) request {
 	opts := c.Server.Setup
-	r := request{Action: action, Domain: c.Proxy.Domain, Timezone: opts.Timezone, Swap: opts.Swap, Docker: opts.Docker == nil || *opts.Docker, Rotation: opts.LogRotation == nil || *opts.LogRotation}
+	r := request{HTTPS: c.Proxy.HTTPS, Action: action, Domain: c.Proxy.Domain, Timezone: opts.Timezone, Swap: opts.Swap, Docker: opts.Docker == nil || *opts.Docker, Rotation: opts.LogRotation == nil || *opts.LogRotation}
 	if r.Timezone == "" {
 		r.Timezone = "UTC"
 	}
@@ -100,7 +102,7 @@ func executeHost(ctx context.Context, args []string, user string, req request, w
 	return nil
 }
 
-func runRemote(ctx context.Context, file, action string, dry, yes bool) error {
+func runRemote(ctx context.Context, file, action string, dry, yes bool, offline ...bool) error {
 	c, err := load(file)
 	if err != nil {
 		return err
@@ -118,6 +120,7 @@ func runRemote(ctx context.Context, file, action string, dry, yes bool) error {
 		return cmd.Run()
 	}
 	req := makeRequest(c, action)
+	req.Offline = len(offline) > 0 && offline[0]
 	fmt.Printf("GoLiveX · %s · %s@%s:%d\n", action, c.Server.User, c.Server.Host, c.Server.Port)
 	if action != "setup" {
 		return executeHost(ctx, args, c.Server.User, req, os.Stdout)
@@ -168,8 +171,9 @@ func runRemote(ctx context.Context, file, action string, dry, yes bool) error {
 }
 
 func addRemoteCommands(root *cobra.Command, ctx context.Context, file *string) {
-	var dry, yes bool
-	setup := command("setup", "Inspect and prepare an Ubuntu host", "setup --dry-run\n  glx setup", func() error { return runRemote(ctx, *file, "setup", dry, yes) })
+	var dry, yes, offline bool
+	setup := command("setup", "Inspect and prepare an Ubuntu host", "setup --dry-run\n  glx setup", func() error { return runRemote(ctx, *file, "setup", dry, yes, offline) })
+	setup.Flags().BoolVar(&offline, "offline", false, "Require preinstalled packages and cached Caddy image")
 	setup.Flags().BoolVar(&dry, "dry-run", false, "Inspect and print planned changes only")
 	setup.Flags().BoolVarP(&yes, "yes", "y", false, "Apply the displayed plan without prompting")
 	setup.MarkFlagsMutuallyExclusive("yes", "dry-run")

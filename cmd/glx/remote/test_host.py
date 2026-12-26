@@ -71,6 +71,17 @@ class HostTest(unittest.TestCase):
         self.assertEqual(host.inspect(self.req), {})
         self.assertEqual(host.COMPOSE.read_text(), "custom")
 
+    def test_no_acme_placeholder(self):
+        plan = host.inspect(dict(self.req, HTTPS="manual", Offline=True))
+        for apply in plan.values():
+            apply()
+        self.assertIn(":80 {", host.SITE.read_text())
+        self.assertNotIn(self.req["Domain"], host.SITE.read_text())
+        self.assertIn("/certificates:ro", host.COMPOSE.read_text())
+        self.assertEqual(host.inspect(dict(self.req, HTTPS="manual", Offline=True)), {})
+        with self.assertRaisesRegex(ValueError, "Offline setup"):
+            host.inspect(dict(self.req, HTTPS="auto", Offline=True))
+
     def test_refuse_conflict(self):
         with patch.object(host, "run", side_effect=lambda *a, **k:
                           "busy" if a[0] == "ss" else self.command(*a, **k)):

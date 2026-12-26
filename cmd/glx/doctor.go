@@ -58,6 +58,33 @@ func doctor(ctx context.Context, file string, remote bool) error {
 		return c.Name, nil
 	}}}
 	if remote {
+		if c.Proxy.HTTPS == "manual" {
+			tests = append(tests, check{"Manual TLS", func() (string, error) {
+				s, e := connect(c, file)
+				if e != nil {
+					return "", e
+				}
+				items, e := remoteCerts(ctx, s)
+				if e != nil {
+					return "", e
+				}
+				var lines []string
+				var issue error
+				for _, sp := range c.Proxy.Certificates {
+					v, ok := items[sp.slot()]
+					if !ok {
+						lines = append(lines, sp.Domain+" missing")
+						issue = fmt.Errorf("missing TLS certificate")
+						continue
+					}
+					lines = append(lines, certSummary(v))
+					if v.Expires <= time.Now().Unix() {
+						issue = fmt.Errorf("expired certificate")
+					}
+				}
+				return strings.Join(lines, " · "), issue
+			}})
+		}
 		tests = append(tests, check{"SSH · " + c.Server.Host, func() (string, error) {
 			args, err := sshArgs(c, file, false)
 			if err != nil {

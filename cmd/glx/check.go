@@ -160,6 +160,26 @@ func (p reviewProject) check(ctx context.Context, source string, remote bool) re
 			r.add(area, issue.Severity, filepath.Join(project.Root, issue.File)+" · "+issue.Advice)
 		}
 	}
+	if p.cfg.Proxy.HTTPS == "manual" {
+		seen := map[string]bool{}
+		for _, rt := range p.spec.Routes {
+			if seen[rt.Slot] {
+				continue
+			}
+			seen[rt.Slot] = true
+			sp, _ := p.cfg.certFor(rt.Domain)
+			cert, e := sp.load(ctx, p.file)
+			if e != nil {
+				r.add("routing", "blocker", "Invalid manual TLS for "+rt.Domain+". Run glx cert validate.")
+			} else {
+				level := "info"
+				if time.Until(time.Unix(cert.Expires, 0)) < 30*24*time.Hour {
+					level = "warning"
+				}
+				r.add("routing", level, certSummary(cert.certStatus))
+			}
+		}
+	}
 	if p.specErr != nil {
 		r.add("startup", "blocker", "Check glx-deploy.yaml, production Compose, build paths and configured routes. Failed deployment validation.")
 	}

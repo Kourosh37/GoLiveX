@@ -197,7 +197,21 @@ func (c config) deployment(dir, name string, owners map[string]bool) (deployment
 	if p.Domain != "" {
 		domain = p.Domain
 	}
-	return parseProject(dir, domain, owners, p)
+	d, stack, err := parseProject(dir, domain, owners, p)
+	if err == nil {
+		for i := range d.Routes {
+			r := &d.Routes[i]
+			r.TLS = c.Proxy.HTTPS
+			if r.TLS == "manual" {
+				spec, ok := c.certFor(r.Domain)
+				if !ok {
+					return d, stack, fmt.Errorf("no certificate configured for %s", r.Domain)
+				}
+				r.Slot = spec.slot()
+			}
+		}
+	}
+	return d, stack, err
 }
 
 func defaultRoute(d deployment, service string, port int) (endpoint, error) {

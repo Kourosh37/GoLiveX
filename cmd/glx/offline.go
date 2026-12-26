@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/spf13/cobra"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+type bundleFile struct {
+	Name, Sum string
+	Size      int64
+}
+
+var packageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+%:~-]*\.deb$`)
+
+func fileDigest(path string) (bundleFile, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return bundleFile{}, e
+	}
+	defer f.Close()
+	h := sha256.New()
+	size, e := io.Copy(h, f)
+	return bundleFile{filepath.Base(path), fmt.Sprintf("%x", h.Sum(nil)), size}, e
+}
+func prepareBundle(ctx context.Context, dir, packages string, images []string) error {
+	if len(images) == 0 && packages == "" {
+		return errors.New("select an image or a directory of trusted deb packages")
+	}
+	if _, e := os.Lstat(dir); !os.IsNotExist(e) {
+		return errors.New("bundle directory exists. Choose a new --dir")
+	}
+	parent := filepath.Dir(dir)
+	if e := os.MkdirAll(parent, 0700); e != nil {
+		return e
+	}
+	tmp, e := os.MkdirTemp(parent, ".glx-bundle-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(tmp)
+	var items []bundleFile
+	if packages != "" {
+		entries, err := os.ReadDir(packages)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !packageName.MatchString(entry.Name()) {
+				continue
+			}
+			dst := filepath.Join(tmp, entry.Name())
+			in, e := os.Open(filepath.Join(packages, entry.Name()))
+			if e != nil {
+				return e
+			}
+			out, e := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if e != nil {
+				in.Close()
+				return e
+			}
+			_, e = io.Copy(out, in)
+			if err := errors.Join(e, in.Close(), out.Close()); err != nil {
+				return err
+			}
+			info, e := fileDigest(dst)
+			if e != nil {
+				return e
+			}
+			items = append(items, info)
+		}
+		if len(items) == 0 {
+			return errors.New("no regular .deb files found")
+		}
+	}
+	if len(images) > 0 {
+		if e := localDocker(ctx); e != nil {
+			return e
+		}
+		for _, ref := range images {
+			if !imageRef.MatchString(ref) {
+				return errors.New("invalid Docker image name")
+			}
+		}
+		dst := filepath.Join(tmp, "images.tar")
+		cmd := exec.CommandContext(ctx, "docker", append([]string{"image", "save", "--output", dst}, images...)...)
+		if err := cmd.Run(); err != nil {
+			return errors.New("cache all selected images for the target platform first")
+		}
+		info, e := fileDigest(dst)
+		if e != nil {
+			return e
+		}
+		items = append(items, info)
+	}
+	for _, item := range items {
+		fmt.Println(item.Name, item.Size, "bytes", item.Sum)
+	}
+	b, e := json.MarshalIndent(items, "", "  ")
+	if e != nil {
+		return e
+	}
+	if e = os.WriteFile(filepath.Join(tmp, "manifest.json"), b, 0600); e != nil {
+		return e
+	}
+	return os.Rename(tmp, dir)
+}
+func offlineCommand(ctx context.Context, file *string) *cobra.Command {
+	parent := command("offline", "Prepare and install trusted offline prerequisites", "offline prepare", nil)
+	var dir, packages string
+	var images []string
+	var dry, yes, download bool
+	parent.PersistentFlags().StringVar(&dir, "dir", filepath.Join(".golivex", "offline"), "Private bundle directory")
+	prepare := command("prepare", "Bundle cached images and optional trusted Ubuntu packages", "offline prepare --packages ./debs", func() error {
+		if download {
+			return downloadBundle(ctx, *file, dir, images)
+		}
+		return prepareBundle(ctx, dir, packages, images)
+	})
+	prepare.Flags().StringSliceVar(&images, "images", []string{"caddy:2-alpine"}, "Cached Docker image references")
+	prepare.Flags().BoolVar(&download, "download", false, "Inspect target over SSH and download Ubuntu packages and images locally")
+	prepare.Flags().StringVar(&packages, "packages", "", "Directory of matching Ubuntu .deb files including dependencies")
+	prepare.MarkFlagsMutuallyExclusive("download", "packages")
+	install := command("install", "Transfer and install an inspected bundle without fetching packages", "offline install --dry-run", nil)
+	install.Flags().BoolVar(&dry, "dry-run", false, "Verify local bundle and inspect target without uploading")
+	install.Flags().BoolVar(&yes, "yes", false, "Approve package installation and Docker image import")
+	install.RunE = func(cmd *cobra.Command, args []string) error {
+		c, e := load(*file)
+		if e != nil {
+			return e
+		}
+		s, e := connect(c, *file)
+		if e != nil {
+			return e
+		}
+		b, e := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		if e != nil {
+			return e
+		}
+		var files []bundleFile
+		if len(b) > 1<<20 || json.Unmarshal(b, &files) != nil || len(files) == 0 {
+			return errors.New("invalid offline manifest")
+		}
+		var readers []io.Reader
+		var total int64
+		for _, item := range files {
+			if item.Name != "images.tar" && !packageName.MatchString(item.Name) {
+				return errors.New("invalid bundle filename")
+			}
+			path := filepath.Join(dir, item.Name)
+			st, err := os.Lstat(path)
+			if err != nil || !st.Mode().IsRegular() {
+				return errors.New("expected regular bundle input")
+			}
+			actual, e := fileDigest(path)
+			if e != nil || actual != item {
+				return fmt.Errorf("checksum mismatch: %s", item.Name)
+			}
+			f, e := os.Open(path)
+			if e != nil {
+				return e
+			}
+			defer f.Close()
+			readers = append(readers, f)
+			total += item.Size
+			fmt.Fprintln(cmd.OutOrStdout(), item.Name, item.Size, "bytes", item.Sum)
+		}
+		req := rollout{Bundle: files, Dry: true}
+		state, e := s.call(ctx, "bundle", req, nil)
+		if e != nil {
+			return e
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), c.Server.Host, strings.Join(state.Report, " · "), "·", total, "bytes to upload. Trusted packages run as root, may restart services and Docker. Existing image tags may change.")
+		if dry {
+			return nil
+		}
+		if !yes {
+			if e = prompts(cmd).approve(ctx, "Install these trusted offline inputs?"); e != nil {
+				return e
+			}
+		}
+		req.Dry = false
+		_, e = s.call(ctx, "bundle", req, io.TeeReader(io.MultiReader(readers...), &uploadProgress{name: "offline", start: time.Now(), total: total}))
+		if e == nil {
+			fmt.Fprintln(cmd.OutOrStdout(), "Bundle installed. Review glx setup --offline --dry-run.")
+		}
+		return e
+	}
+	parent.AddCommand(prepare, install)
+	return parent
+}
+
+// Resolve packages in a disposable, target-matched Ubuntu userspace. No host
+// package operations or Docker socket mounts are needed inside the container.
+func downloadBundle(ctx context.Context, file, dir string, images []string) error {
+	c, e := load(file)
+	if e != nil {
+		return e
+	}
+	s, e := connect(c, file)
+	if e != nil {
+		return e
+	}
+	state, e := s.call(ctx, "bundle", rollout{Dry: true, Bundle: []bundleFile{}}, nil)
+	if e != nil {
+		return e
+	}
+	if !slices.Contains([]string{"22.04", "24.04"}, state.Ubuntu) || !slices.Contains([]string{"linux/amd64", "linux/arm64"}, state.Platform) {
+		return errors.New("need a supported Ubuntu target")
+	}
+	if e = localDocker(ctx); e != nil {
+		return e
+	}
+	for _, ref := range images {
+		if !imageRef.MatchString(ref) {
+			return errors.New("invalid image reference")
+		}
+		cmd := exec.CommandContext(ctx, "docker", "pull", "--platform", state.Platform, ref)
+		cmd.Stdout = os.Stderr
+		cmd.Stderr = os.Stderr
+		if e = cmd.Run(); e != nil {
+			return e
+		}
+	}
+	tmp, e := os.MkdirTemp("", "glx-debs-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(tmp)
+	name := "glx-debs-" + strings.ToLower(rand.Text())
+	script := `set -eu
+mkdir -p /tmp/bundle/partial
+apt-get update
+apt-get --download-only --yes --no-install-recommends -o Dir::Cache::archives=/tmp/bundle install docker.io docker-compose-v2 curl ca-certificates systemd-timesyncd
+`
+	cmd := exec.CommandContext(ctx, "docker", "run", "--name", name, "--platform", state.Platform, "--pull", "always", "--security-opt", "no-new-privileges", "ubuntu:"+state.Ubuntu, "sh", "-ec", script)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = exec.CommandContext(cleanup, "docker", "container", "rm", "--force", name).Run()
+	}()
+	if e = cmd.Run(); e != nil {
+		return fmt.Errorf("download Ubuntu prerequisites: %w", e)
+	}
+	if _, e = dockerOutput(ctx, "cp", name+":/tmp/bundle/.", tmp); e != nil {
+		return e
+	}
+	return prepareBundle(ctx, dir, tmp, images)
+}

@@ -4,11 +4,20 @@ import hashlib
 import http.client
 import re
 import secrets
+import ssl
+import socket
+import gzip
+import io
 
 if __name__ != "__main__":
     from host import (CADDY, SITE, MARK, NETWORK, Path, container, fcntl, json,
                       os, platform, require, shutil, subprocess, sys, tempfile,
                       time, trusted, write, stats, cpu)
+
+
+def progress(step):
+    if __name__ == "__main__":
+        print(json.dumps(dict(Step=step)), flush=True)
 
 
 class Failure(Exception):
@@ -104,8 +113,15 @@ def stamp(file):
     return str(file.stat().st_ctime_ns) if file.exists() else ""
 
 
+def compose_name(root, file):
+    identity = str(root)
+    if file.name == "preview.yaml":
+        identity += "/" + file.parent.name
+    return "glx" + digest(identity)[:20]
+
+
 def compose(root, file, *args, timeout=120):
-    return docker("compose", "-p", "glx" + digest(str(root))[:20],
+    return docker("compose", "-p", compose_name(root, file),
                   "--project-directory", str(root), "--env-file", str(root/".env"),
                   "-f", str(file), *args, timeout=timeout)
 
@@ -126,7 +142,7 @@ def verify(root, file, images, checks):
         for endpoint in checks or []:
             if endpoint["Service"] != service:
                 continue
-            network = "glx" + digest(str(root))[:20] + "_default"
+            network = compose_name(root, file) + "_default"
             ip = data["NetworkSettings"]["Networks"][network]["IPAddress"]
             deadline = time.monotonic() + 30
             while True:
@@ -147,10 +163,111 @@ BEGIN = "# GoLiveX routes "
 END = "# End GoLiveX routes"
 
 
+def managed_routes(site):
+    if BEGIN not in site:
+        return []
+    owners = json.loads(site.split(BEGIN, 1)[1].splitlines()[0])
+    return [route for routes in owners.values() for route in routes]
+
+
+def cert_directory(slot):
+    check(re.fullmatch("[0-9a-f]{64}", slot), "Invalid certificate slot")
+    return CADDY/"certificates"/slot
+
+
+def cert_version(folder, link):
+    path = folder/link
+    if not path.is_symlink():
+        check(not path.exists(), "Unmanaged certificate path")
+        return ""
+    version = os.readlink(path)
+    check(re.fullmatch("[0-9a-f]{64}", version), "Unsafe certificate link")
+    trusted(folder/version, directory=True)
+    return version
+
+
+def cert_meta(folder, version):
+    if not version:
+        return {}
+    meta = json.loads(read(folder/version/"meta.json"))
+    check(meta["Sum"] == version, "Invalid certificate metadata")
+    return {k: meta[k] for k in ("Sum", "Domain", "Expires")}
+
+
+def cert_link(folder, link, version):
+    if version:
+        tmp = folder/("link-" + secrets.token_hex(12))
+        tmp.symlink_to(version)
+        os.replace(tmp, folder/link)
+    else:
+        (folder/link).unlink(missing_ok=True)
+
+
+def reload_tls(cid):
+    for verb in ("validate", "reload"):
+        docker("exec", cid, "caddy", verb, "--config", "/etc/caddy/Caddyfile",
+               "--adapter", "caddyfile", *(["--force"] if verb == "reload" else []))
+
+
+def certificates(req):
+    trusted(CADDY, directory=True)
+    base = CADDY/"certificates"
+    trusted(base, directory=True)
+    check(base.is_dir(), "Run glx setup to mount certificates")
+    with lock(CADDY, wait=True):
+        if req["Action"] == "cert-status":
+            info = {}
+            for folder in base.iterdir():
+                if re.fullmatch("[0-9a-f]{64}", folder.name):
+                    trusted(folder, directory=True)
+                    meta = cert_meta(folder, cert_version(folder, "live"))
+                    if meta:
+                        info[folder.name] = meta
+            return dict(Certs=info, Clock=int(time.time()))
+        spec = req["Cert"]
+        folder = cert_directory(spec["Slot"])
+        trusted(folder, directory=True)
+        folder.mkdir(exist_ok=True, mode=0o700)
+        old = cert_version(folder, "live")
+        previous = cert_version(folder, "previous")
+        check(old == spec["Expected"], "TLS certificate changed; review again")
+        if req["Action"] == "cert-rollback":
+            check(previous, "No previous TLS certificate")
+            version = previous
+        else:
+            version = digest(spec["Chain"] + spec["CA"])
+            check(version == spec["Sum"], "Certificate digest mismatch")
+            dest = folder/version
+            trusted(dest, directory=True)
+            dest.mkdir(exist_ok=True, mode=0o700)
+            for name, field in (("fullchain.pem", "Chain"), ("privkey.pem", "Key"), ("ca.pem", "CA")):
+                write(dest/name, spec[field])
+            write(dest/"meta.json", json.dumps({k: spec[k] for k in ("Domain", "Sum", "Expires")}))
+        check(cert_meta(folder, version)["Expires"] > time.time(), "Certificate expired")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(folder/version/"fullchain.pem", folder/version/"privkey.pem")
+        routes = [r for r in managed_routes(read(SITE)) if r.get("Slot") == spec["Slot"]]
+        cid = container()
+        check(cid, "Caddy is not running")
+        cert_link(folder, "live", version)
+        try:
+            docker("exec", cid, "test", "-r", "/certificates/" + spec["Slot"] + "/live/privkey.pem")
+            if routes:
+                reload_tls(cid)
+                routed(routes)
+            cert_link(folder, "previous", old)
+        except Exception:
+            cert_link(folder, "live", old)
+            if routes and old:
+                reload_tls(cid)
+            raise
+        return {}
+
+
 def candidate(text, req):
     domain = req["Domain"]
     placeholder = f'{MARK}\n{domain} {{\n    respond "Service unavailable" 503\n}}\n'
-    if text == placeholder:
+    if text in (placeholder, MARK + '\n:80 {\n    respond "Service unavailable" 503\n}\n'):
         text = MARK + "\n"
     owners = {}
     if BEGIN in text:
@@ -162,18 +279,28 @@ def candidate(text, req):
     owners.pop(req["Root"], None)
     if req["Routes"]:
         owners[req["Root"]] = req["Routes"]
-    sites = {}
+    sites, policies = {}, {}
     for root, routes in owners.items():
         for r in routes:
+            mode = (r.get("TLS") or "auto", r.get("Slot", ""))
+            check(policies.setdefault(r["Domain"], mode) == mode, "Conflicting TLS policy for hostname")
             paths = sites.setdefault(r["Domain"], {})
             check(r["Path"] not in paths, "Caddy route already owned by another project")
-            alias = "glx-" + digest(root + "/" + r["Service"])[:20]
+            identity = root + ("/" + r["Preview"] if r.get("Preview") else "")
+            alias = "glx-" + digest(identity + "/" + r["Service"])[:20]
             paths[r["Path"]] = f'{alias}:{r["Port"]}'
     lines = [BEGIN + json.dumps(owners, sort_keys=True)]
     for site, paths in sorted(sites.items()):
         check(not re.search(r"(?im)^\s*(?:https?://)?" + re.escape(site) + r"(?=[,:\s{])", text),
               "Unmanaged Caddy site already exists for " + site)
-        lines.append(site + " {")
+        mode, slot = policies[site]
+        lines.append(("http://" if mode == "off" else "") + site + " {")
+        if mode == "manual":
+            cert_directory(slot)
+            path = "/certificates/" + slot + "/live/"
+            lines.append("    tls " + path + "fullchain.pem " + path + "privkey.pem")
+        elif mode == "internal":
+            lines.append("    tls internal")
         for i, prefix in enumerate(sorted(paths, key=len, reverse=True)):
             matcher = ""
             if prefix != "/":
@@ -188,10 +315,26 @@ def candidate(text, req):
 
 def routed(routes):
     for r in routes or []:
-        url = "https://" + r["Domain"] + r["Path"]
+        mode = r.get("TLS", "auto")
+        scheme, port = ("http", "80") if mode == "off" else ("https", "443")
+        url = scheme + "://" + r["Domain"] + r["Path"]
+        options = []
+        if mode == "internal":
+            options = ["--cacert", str(CADDY/"data/certs/caddy/pki/authorities/local/root.crt")]
+        if mode == "manual":
+            folder = cert_directory(r["Slot"])/"live"
+            ca = folder/"ca.pem"
+            if ca.stat().st_size:
+                options = ["--cacert", str(ca)]
+            ctx = ssl.create_default_context(cafile=str(ca) if options else None)
+            leaf = (folder/"fullchain.pem").read_text().split("-----END CERTIFICATE-----")[0]
+            expected = ssl.PEM_cert_to_DER_cert(leaf+"-----END CERTIFICATE-----")
+            with socket.create_connection(("127.0.0.1", 443), timeout=5) as conn:
+                with ctx.wrap_socket(conn, server_hostname=r["Domain"]) as tls_conn:
+                    check(tls_conn.getpeercert(binary_form=True) == expected, "Unexpected TLS certificate")
         for _ in range(10):
-            p = subprocess.run(["curl", "--silent", "--noproxy", "*", "--max-time", "3",
-                                "--resolve", r["Domain"] + ":443:127.0.0.1",
+            p = subprocess.run(["curl", "--silent", "--noproxy", "*", "--max-time", "3", *options,
+                                "--resolve", r["Domain"] + ":" + port + ":127.0.0.1",
                                 "-o", "/dev/null", "-w", "%{http_code}", url], capture_output=True)
             if p.returncode == 0 and p.stdout[:1] in (b"2", b"3"):
                 break
@@ -266,19 +409,108 @@ def inspect_project(root, req):
         site = read(SITE)
         proposed = candidate(site, req)
         healthy = healthy and proposed == site
-        check(not req["Offline"] or not active.get("Routes") or req["Routes"],
-              "Offline mode cannot remove TLS routes")
+        check(not req["Offline"] or req["Routes"] or
+              all(r.get("TLS","auto") != "auto" for r in active.get("Routes") or []),
+              "Offline mode cannot remove automatic TLS routes")
     if healthy and req["Action"] == "inspect":
         try:
             verify(root, file, active["Images"], active["Checks"])
-            if not req["Offline"]:
+            if not req["Offline"] or all(r.get("TLS","auto") != "auto" for r in active.get("Routes") or []):
                 routed(active.get("Routes"))
         except Failure:
             healthy = False
-    return dict(Memory=stats()[1], Platform="linux/" + arch, Revision=digest(raw + before),
+    return dict(MigrationID=active.get("MigrationID",""), Compatibility=active.get("Compatibility",""), Memory=stats()[1], Platform="linux/" + arch, Revision=digest(raw + before),
                 Active=active.get("Source",""), Healthy=healthy, Images=images,
                 Bindings=active.get("Bindings", {}), Layout=active.get("Layout", ""),
                 Free=min(shutil.disk_usage(root/"images").free, shutil.disk_usage(storage).free))
+
+
+CHUNKS = Path("/var/cache/golivex/chunks-v1")
+
+
+def chunk_path(part):
+    check(re.fullmatch("[0-9a-f]{64}", part["Sum"]) and 0 < part["Bytes"] <= 5 << 20
+          and 0 < part["Size"] <= 4 << 20, "Invalid chunk manifest")
+    path = CHUNKS/part["Sum"]
+    trusted(path)
+    return path
+
+
+def chunk_data(part):
+    path = chunk_path(part)
+    if path.exists() and path.stat().st_size == part["Bytes"]:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() == part["Sum"]:
+            return data
+    return None
+
+
+def transfer(root, req, stream):
+    art = req["Upload"]
+    parts = art["Chunks"]
+    check(parts and len(parts) <= 100000, "Invalid archive size")
+    trusted(CHUNKS.parent, directory=True)
+    trusted(CHUNKS, directory=True)
+    CHUNKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if req["Action"] == "missing":
+        if docker("image", "inspect", "-f", "{{.Id}}", art["ID"], optional=True) == art["ID"]:
+            return dict(Loaded=True)
+        missing = {p["Sum"]: p["Bytes"] for p in parts if chunk_data(p) is None}
+        check(shutil.disk_usage(CHUNKS).free > sum(missing.values()), "Insufficient transfer cache space")
+        return dict(Missing={k: True for k in missing})
+    if req["Action"] == "chunks":
+        for part in parts:
+            path = chunk_path(part)
+            data = stream.read(part["Bytes"])
+            check(len(data) == part["Bytes"] and hashlib.sha256(data).hexdigest() == part["Sum"],
+                  "Interrupted or corrupt chunk")
+            with tempfile.NamedTemporaryFile(dir=CHUNKS, delete=False) as f:
+                try:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                    os.replace(f.name, path)
+                finally:
+                    Path(f.name).unlink(missing_ok=True)
+        return {}
+    check(sum(p["Size"] for p in parts) == art["Size"] and
+          shutil.disk_usage(root/"images").free > art["Size"] * 2, "Insufficient staging space or invalid archive")
+    progress("Verify and assemble image")
+    with tempfile.TemporaryFile(dir=root/"images") as archive:
+        h = hashlib.sha256()
+        for part in parts:
+            data = chunk_data(part)
+            check(data, "Chunk missing or corrupt. Resume transfer")
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as z:
+                block = z.read(part["Size"]+1)
+            check(len(block) == part["Size"], "Chunk size mismatch")
+            archive.write(block)
+            h.update(block)
+        check(h.hexdigest() == art["Sum"], "Image archive checksum mismatch")
+        archive.seek(0)
+        progress("Import verified image")
+        docker("image", "load", stdin=archive, timeout=1200)
+        check(docker("image", "inspect", "-f", "{{.Id}}", art["ID"]) == art["ID"], "Loaded image mismatch")
+    return {}
+
+
+def cache_operation(req):
+    count = size = 0
+    trusted(CHUNKS.parent, directory=True)
+    trusted(CHUNKS, directory=True)
+    if CHUNKS.is_dir():
+        with lock(CHUNKS):
+            for file in CHUNKS.iterdir():
+                if not re.fullmatch("[0-9a-f]{64}", file.name):
+                    continue
+                trusted(file)
+                st = file.stat()
+                if time.time() - st.st_mtime >= req["Days"] * 86400:
+                    count += 1
+                    size += st.st_size
+                    if req["Action"] == "cache-clean" and not req["Dry"]:
+                        file.unlink()
+    return dict(Cache=dict(Count=count, Bytes=size))
 
 
 def receive(root, req, stream):
@@ -301,60 +533,353 @@ def receive(root, req, stream):
               "Image identity mismatch after load")
 
 
+def stage_path(root, release):
+    check(re.fullmatch("[a-zA-Z0-9_-]{1,64}", release), "Invalid release")
+    stage = root/"images"/release
+    trusted(stage, directory=True)
+    return stage
+
+
+def journal(root, record, status):
+    record["Status"] = status
+    stage = stage_path(root, record["Release"])
+    write(stage/"release.json", json.dumps(record))
+    if status == "pending":
+        write(root/"images"/"pending.json", json.dumps(record))
+
+
+def record_view(record, active):
+    item = {key: record[key] for key in ("Release", "Source", "Previous", "Status", "Commit", "Health",
+            "Migration", "Created", "Transferred", "Duration", "Images", "Strategy") if key in record}
+    if item["Release"] == active.get("Release"):
+        item["Status"] = "active"
+    return item
+
+
+def stage_compose(root, record):
+    path = stage_path(root, record["Release"])/"compose.yaml"
+    check(digest(read(path)) == record["Compose"], "Release Compose file changed")
+    for image in set(record["Images"].values()):
+        check(docker("image", "inspect", "-f", "{{.Id}}", image) == image, "Release image unavailable")
+    return path
+
+
+def ready_for_restore(root, current, target):
+    check(target and target.get("Health") == "passed", "No verified release available")
+    check(stamp(root/".env") == target["Env"] == current["Env"], "Environment changed; manual review required")
+    check(current.get("Compatibility") == target.get("Compatibility") and
+          current.get("Bindings") == target.get("Bindings") and current.get("Routes") == target.get("Routes"),
+          "Incompatible routes, ports, service topology or storage")
+    return stage_compose(root, target)
+
+
+UP = ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
+
+
+def restore(root, target, file, domain):
+    for image in set(target["Images"].values()):
+        docker("image", "tag", image, runtime_tag(image))
+    compose(root, file, "config", "--quiet")
+    compose(root, file, *UP)
+    verify(root, file, target["Images"], target["Checks"])
+    if target["Routes"]:
+        proxy_change(dict(Root=str(root), Routes=target["Routes"], Domain=domain))
+    write(root/"docker-compose.yaml", read(file))
+    write(root/"images"/"active.json", json.dumps(target))
+
+
+def migration_ledger(root):
+    return json.loads(read(root/"images"/"migrations.json") or "{}")
+
+
+def track_migration(root, record, remove=False):
+    key = record.get("MigrationID")
+    if not key:
+        return
+    ledger = migration_ledger(root)
+    if remove:
+        ledger.pop(key, None)
+    else:
+        ledger[key] = record["Release"]
+    write(root/"images"/"migrations.json", json.dumps(ledger))
+
+
+def migrate(root, file, m, command):
+    compose(root, file, "run", "--rm", "--no-deps", "--pull", "never",
+            "--entrypoint", "/bin/sh", "-ec", m["Service"], command, timeout=900)
+
+
+def pending_status(root, pending):
+    return "Pending " + pending["Release"] + " · migration " + pending["Migration"] + " · health " + pending.get("Health","unknown")
+
+
+def release_action(root, req):
+    action = req["Action"]
+    images = root/"images"
+    raw = read(images/"active.json")
+    active = json.loads(raw or "{}")
+    pending_file = images/"pending.json"
+    pending_raw = read(pending_file)
+    pending = json.loads(pending_raw or "{}")
+    report = []
+    if action == "diff":
+        manifest = None
+        if active:
+            manifest = json.loads(read(stage_path(root, active["Release"])/"manifest.json") or "null")
+        layers = set()
+        for image in set(active.get("Images", {}).values()):
+            data = docker("image", "inspect", "-f", "{{json .RootFS.Layers}}", image, optional=True)
+            layers.update(json.loads(data or "[]") or [])
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), "unknown")
+        return dict(Manifest=manifest, Layers=sorted(layers), Platform="linux/"+arch,
+                    Images=active.get("Images", {}), Active=active.get("Source",""), MigrationID=active.get("MigrationID",""),
+                    Compatibility=active.get("Compatibility",""))
+    if action == "status":
+        report.append(pending_status(root, pending) if pending else "No pending activation")
+        if active:
+            report.append("Active release " + active["Release"])
+            if stamp(root/".env") != active["Env"]:
+                report.append("Environment differs from the active release")
+            try:
+                verify(root, root/"docker-compose.yaml", active["Images"], active["Checks"])
+                report.append("Active containers verified")
+            except Exception:
+                report.append("Active containers could not be verified")
+        if pending:
+            report.append("Candidate environment " + ("unchanged" if pending["Env"] == stamp(root/".env") else "changed"))
+            if pending.get("PreviewActive"):
+                report.append("Review temporary stack and Caddy ownership before proceeding")
+        return dict(Report=report)
+    records = {}
+    for folder in images.iterdir():
+        if not folder.is_dir() or folder.is_symlink() or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", folder.name):
+            continue
+        trusted(folder, directory=True)
+        text = read(folder/"release.json")
+        if text:
+            item = json.loads(text)
+            check(item["Release"] == folder.name, "Release directory mismatch")
+            records[folder.name] = item
+    if active:
+        records[active["Release"]] = active
+    if pending:
+        records[pending["Release"]] = pending
+    ordered = sorted(records.values(), key=lambda r: (r.get("Created", 0), r["Release"]), reverse=True)
+    if action in ("history", "info"):
+        if action == "info":
+            check(req["Target"] in records, "Release not found")
+            ordered = [records[req["Target"]]]
+        return dict(Records=[record_view(r, active) for r in ordered])
+    dry = req["Dry"]
+    revision = digest(raw + pending_raw + stamp(root/".env") + json.dumps(ordered, sort_keys=True))
+    check(dry or req["Expected"] == revision, "Recovery state changed; preview again")
+    if action == "prune":
+        check(not pending, "Resolve pending activation first")
+        keep = {active.get("Release"), active.get("Previous")}
+        keep.update(r["Release"] for r in ordered[:req["Keep"]])
+        for r in ordered:
+            if r["Release"] in keep:
+                continue
+            folder = stage_path(root, r["Release"])
+            owned = {"release.json", "manifest.json", "compose.yaml", "previous.json", "previous.yaml", "preview.yaml"}
+            files = list(folder.iterdir())
+            if any(f.name not in owned or f.is_symlink() or not f.is_file() for f in files):
+                continue
+            report.append("Prune release " + r["Release"] + " · " + str(sum(f.stat().st_size for f in files)) + " bytes")
+            if not dry:
+                for f in files:
+                    f.unlink()
+                folder.rmdir()
+        return dict(Report=report or ["No eligible releases"], Revision=revision)
+    if action in ("resume", "abort"):
+        check(pending, "No pending activation")
+        check(pending["Migration"] in ("none", "passed", "unchanged"),
+              "Migration uncertain. Inspect the database and protected journal before recovery")
+        check(not pending.get("PreviewActive"), "Inspect temporary strategy stack and routes before recovery")
+        current = pending
+        target = pending if action == "resume" else active
+    else:
+        check(active and not pending, "Need an active release without pending changes")
+        check(digest(read(root/"docker-compose.yaml")) == active["Compose"], "Active Compose drift")
+        current = active
+        target = records.get(req.get("Target") or active.get("Previous"))
+        check(target and target != active, "No different previous release available")
+    if action == "resume":
+        check(stamp(root/".env") == target["Env"], "Environment changed")
+        check(not active or active.get("Routes") == target.get("Routes") or target.get("Routes"),
+              "Review removed proxy routes before resuming")
+        file = stage_compose(root, target)
+    else:
+        file = ready_for_restore(root, current, target)
+    undo = req.get("UndoMigration")
+    if undo:
+        m = req["Migration"]
+        check(action == "rollback" and current.get("Migration") == "passed" and
+              current.get("Previous") == target["Release"] and m.get("Rollback") and
+              current.get("Undo") == digest(m["Service"] + "\n" + m["Rollback"]),
+              "Rollback command mismatch or non-adjacent migration")
+        report.append("Explicit database rollback requested. Verify backup before approval")
+    elif action != "resume":
+        check(current.get("Schema") == target.get("Schema"), "Database compatibility not established")
+    report.append(action + " → " + target["Release"] + " · images present · preserve current data and environment")
+    if dry:
+        return dict(Report=report, Revision=revision)
+    if undo:
+        blocked = dict(current, Migration="rollback started")
+        write(pending_file, json.dumps(blocked))
+        migrate(root, stage_compose(root, current), m, m["Rollback"])
+        track_migration(root, current, remove=True)
+        write(pending_file, json.dumps(dict(blocked, Migration="rollback completed; verify database")))
+    if action == "resume":
+        target = dict(target, Status="healthy", Health="passed")
+    if not pending and not undo:
+        write(pending_file, json.dumps(dict(target, Status="pending", Health="restoring")))
+    restore(root, target, file, req["Domain"])
+    if action == "resume":
+        journal(root, target, "healthy")
+    if action == "abort" and pending.get("Health") != "restoring":
+        journal(root, pending, "aborted")
+    pending_file.unlink(missing_ok=True)
+    return dict(Report=report)
+
+
+def staged_activation(root, req, record, next_file):
+    stage = next_file.parent
+    preview = stage/"preview.yaml"
+    write(preview, req["Preview"])
+    compose(root, preview, "config", "--quiet")
+    check(not docker("ps", "-aq", "--filter", "label=com.docker.compose.project=" + compose_name(root, preview)),
+          "Preview project already exists")
+    record["PreviewActive"] = True
+    journal(root, record, "pending")
+    switched = False
+    try:
+        compose(root, preview, *UP)
+        verify(root, preview, req["Images"], req["Checks"])
+        services = sorted(req["Images"])
+        batches = [[s] for s in services] if req["Strategy"] == "rolling" else [services]
+        for batch in batches:
+            shadow = [dict(r, Preview=req["Release"]) if r["Service"] in batch else r for r in req["Routes"]]
+            proxy_change(dict(req, Routes=shadow))
+            switched = True
+            compose(root, next_file, *UP, *batch)
+            verify(root, next_file, {s:req["Images"][s] for s in batch}, req["Checks"])
+            proxy_change(req)
+            switched = False
+        verify(root, next_file, req["Images"], req["Checks"])
+    except Exception:
+        if switched:
+            previous = json.loads(read(root/"images"/"active.json"))
+            file = ready_for_restore(root, record, previous)
+            restore(root, previous, file, req["Domain"])
+            switched = False
+        raise
+    finally:
+        if not switched:
+            compose(root, preview, "down", "--timeout", "15")
+            record["PreviewActive"] = False
+            journal(root, record, "pending")
+
+
 def activate(root, req):
+    started = time.monotonic()
     images, env, file = root/"images", root/".env", root/"docker-compose.yaml"
     active, pending = images/"active.json", images/"pending.json"
     old = read(active)
+    previous = json.loads(old or "{}")
     for image in set(req["Images"].values()):
         check(docker("image", "inspect", "-f", "{{.Id}}", image) == image, "Missing release image")
         docker("image", "tag", image, runtime_tag(image))
-    stage = images/req["Release"]
+    stage = stage_path(root, req["Release"])
     stage.mkdir(mode=0o700)
     next_file = stage/"compose.yaml"
     write(next_file, req["Compose"])
+    write(stage/"manifest.json", json.dumps(req.get("Manifest")))
     original = read(env)
     check(req.get("EnvStamp") in (None, stamp(env)), "Remote environment changed; replan")
     updated = environment(proposed_env(original, req, True), req, True)
     existed = env.exists()
-    if updated != original or not env.exists():
+    if updated != original or not existed:
         write(env, updated)
     if env.stat().st_mode & 0o777 != 0o600:
         os.chmod(env, 0o600)
-    try:
-        compose(root, next_file, "config", "--quiet")
-    except Exception:
+    def restore_env():
         if not existed:
             env.unlink()
         elif updated != original:
             write(env, original)
+
+    try:
+        compose(root, next_file, "config", "--quiet")
+    except Exception:
+        restore_env()
         raise
-    record = dict(Layout=req.get("Layout", ""), Bindings=req.get("Bindings") or {}, Release=req["Release"], Source=req["Source"], Env=stamp(env),
-                  Compose=digest(req["Compose"]), Images=req["Images"],
-                  Checks=req["Checks"], Routes=req["Routes"], Migration="none")
+    record = dict(Layout=req.get("Layout", ""), Bindings=req.get("Bindings") or {}, Release=req["Release"],
+                  Source=req["Source"], Env=stamp(env), Compose=digest(req["Compose"]), Images=req["Images"],
+                  Checks=req["Checks"], Routes=req["Routes"], Migration="none", Health="pending",
+                  Strategy=req.get("Strategy") or "recreate", Previous=previous.get("Release",""),
+                  Created=int(time.time()), Transferred=req.get("Transferred",0), Commit=req.get("Commit",""),
+                  Compatibility=req.get("Compatibility",""), Schema=previous.get("Schema",""),
+                  MigrationID=req.get("MigrationID",""))
     if old:
         write(stage/"previous.yaml", read(file))
         write(stage/"previous.json", old)
     m = req["Migration"]
-    if m:
-        record["Migration"] = "started"
-        write(pending, json.dumps(record))
+    if m and record["MigrationID"] and (record["MigrationID"] == previous.get("MigrationID") or
+                                        record["MigrationID"] in migration_ledger(root)):
+        record["Migration"] = "unchanged"
+    elif m:
         try:
-            compose(root, next_file, "run", "--rm", "--no-deps", "--pull", "never",
-                    "--entrypoint", "/bin/sh", m["Service"], "-ec", m["Command"], timeout=900)
+            check(m.get("Backup") != "required" or m.get("BackupCommand"), "Backup required")
+            if m.get("BackupCommand"):
+                progress("Running configured backup")
+                migrate(root, next_file, m, m["BackupCommand"])
+        except Exception:
+            restore_env()
+            record["Migration"] = "backup failed"
+            journal(root, record, "failed")
+            raise
+        record["Migration"] = "started"
+        journal(root, record, "pending")
+        try:
+            progress("Running migration")
+            migrate(root, next_file, m, m["Command"])
         except Exception:
             record["Migration"] = "failed or interrupted"
-            write(pending, json.dumps(record))
+            journal(root, record, "pending")
             raise
         record["Migration"] = "passed"
-    write(pending, json.dumps(record))
-    args = ["up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90"]
-    if req["Force"]:
-        args.append("--force-recreate")
-    compose(root, next_file, *args)
-    verify(root, next_file, req["Images"], req["Checks"])
-    if req["Routes"] or json.loads(old or "{}").get("Routes"):
-        proxy_change(req)
+        track_migration(root, record)
+        if not m.get("Compatible"):
+            record["Schema"] = record["Release"]
+        if m.get("Rollback"):
+            record["Undo"] = digest(m["Service"] + "\n" + m["Rollback"])
+    journal(root, record, "pending")
+    try:
+        if req.get("Preview"):
+            progress("Checking candidate stack")
+            staged_activation(root, req, record, next_file)
+        else:
+            progress("Starting services")
+            compose(root, next_file, *UP, *(["--force-recreate"] if req["Force"] else []))
+            progress("Checking service health")
+            verify(root, next_file, req["Images"], req["Checks"])
+            if req["Routes"] or previous.get("Routes"):
+                proxy_change(req)
+    except Exception:
+        record["Health"] = "failed"
+        record["Duration"] = int(1000*(time.monotonic()-started))
+        journal(root, record, "pending")
+        if req.get("AutoRollback") and previous and record["Schema"] == previous.get("Schema") and not record.get("PreviewActive"):
+            path = ready_for_restore(root, record, previous)
+            restore(root, previous, path, req["Domain"])
+            journal(root, record, "rolled back")
+            pending.unlink()
+            raise Failure("New release failed. Previous release restored and verified")
+        raise
+    record.update(Health="passed", Duration=int(1000*(time.monotonic()-started)), Status="healthy")
     write(file, req["Compose"])
+    journal(root, record, "healthy")
     write(active, json.dumps(record))
     pending.unlink()
 
@@ -472,7 +997,64 @@ def access(root, action, spec):
     return {}
 
 
+def offline_install(req, stream):
+    files = req["Bundle"]
+    info = platform.freedesktop_os_release()
+    check(info["ID"] == "ubuntu" and info["VERSION_ID"] in ("22.04", "24.04"), "Unsupported Ubuntu target")
+    check(shutil.disk_usage("/var/tmp").free > sum(f["Size"] for f in files), "Insufficient staging space")
+    if req["Dry"]:
+        arch = {"x86_64":"amd64", "aarch64":"arm64"}.get(platform.machine(), "unknown")
+        return dict(Ubuntu=info["VERSION_ID"], Platform="linux/"+arch, Report=[info["PRETTY_NAME"], platform.machine()])
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+        packages = []
+        archive = None
+        for item in files:
+            name = item["Name"]
+            check(name == "images.tar" or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+%:~-]*\.deb", name), "Invalid bundle file")
+            path = Path(tmp)/name
+            left = item["Size"]
+            h = hashlib.sha256()
+            with path.open("xb") as f:
+                while left > 0:
+                    b = stream.read(min(left, 1 << 20))
+                    check(b, "Interrupted bundle")
+                    left -= len(b)
+                    f.write(b)
+                    h.update(b)
+            check(h.hexdigest() == item["Sum"], "Bundle verification failed")
+            if name == "images.tar":
+                archive = path
+            else:
+                packages.append(str(path))
+        if packages:
+            progress("Verifying local Ubuntu package set")
+            args = ["apt-get", "--no-download", "--no-remove", "--no-install-recommends", "-y", "install", *packages]
+            for flags in (["--simulate"], []):
+                progress("APT simulation" if flags else "Installing approved packages without downloads")
+                proc = subprocess.run([args[0], *flags, *args[1:]], env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"),
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
+                check(proc.returncode == 0, "Offline APT failed. Check dependencies, architecture and package state")
+        if archive:
+            with archive.open("rb") as f:
+                docker("image", "load", stdin=f, timeout=1200)
+    return {}
+
+
 def dispatch(req, stream):
+    if req["Action"] == "estimate":
+        art = req["Upload"]
+        trusted(CHUNKS.parent, directory=True)
+        trusted(CHUNKS, directory=True)
+        if docker("image", "inspect", "-f", "{{.Id}}", art["ID"], optional=True) == art["ID"]:
+            return dict(ArchiveBytes=0)
+        missing = {p["Sum"]: p["Bytes"] for p in art["Chunks"] if chunk_data(p) is None}
+        return dict(ArchiveBytes=sum(missing.values()))
+    if req["Action"] == "bundle":
+        return offline_install(req, stream)
+    if req["Action"].startswith("cache-"):
+        return cache_operation(req)
+    if req["Action"].startswith("cert-"):
+        return certificates(req)
     if req["Action"] in ("scan", "ports"):
         if not shutil.which("docker"):
             if req["Action"] == "ports":
@@ -492,6 +1074,9 @@ def dispatch(req, stream):
         trusted(folder, directory=True)
         check(folder.is_dir(), "Run glx setup first")
     action = req["Action"]
+    if action in ("history", "info", "prune", "rollback", "status", "resume", "abort", "diff"):
+        with lock(root):
+            return release_action(root, req)
     if action in ("grant", "revoke"):
         return access(root, action, req["Access"])
     if action == "dependency":
@@ -520,6 +1105,8 @@ def dispatch(req, stream):
             return {}
         state = inspect_project(root, req)
         check(state["Revision"] == req["Expected"], "Remote release or environment changed; replan")
+        if action in ("chunks", "missing", "assemble"):
+            return transfer(root, req, stream)
         if action == "upload":
             check(state["Free"] > req["Upload"]["Size"]*2 + req["Upload"]["Bytes"], "Insufficient Docker space")
             receive(root, req, stream)

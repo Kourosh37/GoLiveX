@@ -203,6 +203,11 @@ func saveEnvironment(ctx context.Context, path, text, original string, exists, e
 
 func checkEnvIgnored(ctx context.Context, dir, name string) error {
 	// Fail closed inside Git, including repositories nested below a workspace.
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	dir = absolute
 	git := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", dir, "check-ignore", "-q", "--", name)
 	if git.Run() != nil {
 		for p := dir; ; p = filepath.Dir(p) {

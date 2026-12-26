@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -29,6 +29,10 @@ import (
 var deployScript string
 
 type deployOptions struct {
+	serverOffline                       bool
+	autoRollback, jsonOut               bool
+	strategy                            string
+	resume                              bool
 	parallel                            int
 	withDeps                            bool
 	envFile                             string
@@ -36,6 +40,19 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	Ubuntu                                    string
+	Layers                                    []string
+	ArchiveBytes                              int64
+	Records                                   []releaseInfo
+	Report                                    []string
+	Manifest                                  map[string]string
+	Keys                                      []string
+	ActiveRelease, MigrationID, Compatibility string
+	Missing                                   map[string]bool
+	Loaded                                    bool
+	Cache                                     cacheReport
+	Certs                                     map[string]certStatus
+	Clock                                     int64
 	hostInventory
 	Layout                          string
 	Bindings                        map[string]string
@@ -50,29 +67,42 @@ type remoteState struct {
 	Images                          map[string]string
 }
 type artifact struct {
+	Chunks      []imageChunk
 	ID, Sum     string
 	Size, Bytes int64
 }
 type rollout struct {
-	Access                                                *accessRequest
-	Workspace                                             []string
-	NetworkOwners                                         map[string]string
-	Roots                                                 []string
-	Layout                                                string
-	Bindings                                              map[string]string
-	EnvStamp                                              *string
-	EnvKeys                                               []string
-	EnvPatch                                              assignments
-	ReplaceEnv                                            bool
-	Root, Domain, Source, Release, Expected, Compose, Env string
-	Required, Generate                                    []string
-	Routes, Checks                                        []endpoint
-	Migration                                             *migration
-	Images                                                map[string]string
-	Upload                                                artifact
-	Offline, Force                                        bool
+	Bundle                                                        []bundleFile
+	AutoRollback, UndoMigration                                   bool
+	Strategy, Commit, MigrationID, Compatibility, Target, Preview string
+	Manifest                                                      map[string]string `json:",omitempty"`
+	Keep                                                          int
+	Transferred                                                   int64
+	Days                                                          int
+	Dry                                                           bool
+	Cert                                                          *certPayload `json:",omitempty"`
+	Access                                                        *accessRequest
+	Workspace                                                     []string
+	NetworkOwners                                                 map[string]string
+	Roots                                                         []string
+	Layout                                                        string
+	Bindings                                                      map[string]string
+	EnvStamp                                                      *string
+	EnvKeys                                                       []string
+	EnvPatch                                                      assignments
+	ReplaceEnv                                                    bool
+	Root, Domain, Source, Release, Expected, Compose, Env         string
+	Required, Generate                                            []string
+	Routes, Checks                                                []endpoint
+	Migration                                                     *migration
+	Images                                                        map[string]string
+	Upload                                                        artifact
+	Offline, Force                                                bool
 }
 type job struct {
+	cachedOnly      bool
+	manifest        map[string]string
+	commit          string
 	networks        map[string]any
 	patch           assignments
 	name, dir, work string
@@ -117,18 +147,35 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	cmd := exec.CommandContext(ctx, "ssh", append(s.args, command)...)
 	cmd.Stdin = io.MultiReader(strings.NewReader(script), bytes.NewReader(append(payload, '\n')), body)
 	cmd.WaitDelay = 2 * time.Second
-	out, e := cmd.Output()
+	stdout, e := cmd.StdoutPipe()
+	if e != nil {
+		return result, e
+	}
+	if e = cmd.Start(); e != nil {
+		return result, e
+	}
+	var response struct {
+		Error, Step string
+		State       remoteState
+	}
+	decoder := json.NewDecoder(stdout)
+	start := time.Now()
+	for {
+		response.Step = ""
+		if e = decoder.Decode(&response); e != nil || response.Step == "" {
+			break
+		}
+		fmt.Fprintf(os.Stderr, "%s · %s · %s elapsed\n", r.Root, response.Step, time.Since(start).Round(time.Millisecond))
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
+	if waitErr != nil {
+		return result, fmt.Errorf("%s failed on %s: check SSH, sudo and Python (%w)", action, r.Root, waitErr)
+	}
 	if e != nil {
-		return result, fmt.Errorf("%s failed on %s: check SSH, sudo and Python (%w)", action, r.Root, e)
-	}
-	var response struct {
-		Error string
-		State remoteState
-	}
-	if e = json.Unmarshal(out, &response); e != nil {
 		return result, errors.New("invalid deployment response")
 	}
 	if response.Error != "" {
@@ -146,6 +193,7 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 		key, help string
 	}{
 		{&o.dry, "dry-run", "Inspect without building or applying"},
+		{&o.serverOffline, "server-offline", "Permit local image builds and downloads while requiring offline server activation"},
 		{&o.offline, "offline", "Require cached images and skip network-dependent builds"},
 		{&o.force, "force", "Recreate unchanged services"},
 		{&o.local, "local-ci", "Run full local checks first"},
@@ -153,6 +201,10 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	} {
 		cmd.Flags().BoolVar(f.v, f.key, false, f.help)
 	}
+	cmd.Flags().BoolVar(&o.autoRollback, "auto-rollback", false, "Recover a compatible previous release on health failure")
+	cmd.Flags().StringVar(&o.strategy, "strategy", "recreate", "recreate, blue-green or rolling (stateless routed services)")
+	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "Print a structured deployment summary")
+	cmd.Flags().BoolVar(&o.resume, "resume", false, "Replan and reuse verified chunks (automatic on every deployment)")
 	cmd.Flags().BoolVar(&o.withDeps, "with-deps", false, "Include dependencies of the selected project")
 	cmd.Flags().IntVar(&o.parallel, "parallel", 1, "Maximum concurrent independent activations (1-16)")
 	cmd.Flags().StringVar(&o.envFile, "env-file", "", "Merge runtime values from a project .env file during activation")
@@ -160,6 +212,12 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "require-ci")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "dry-run")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if !slices.Contains([]string{"recreate", "blue-green", "rolling"}, o.strategy) {
+			return errors.New("unknown deployment strategy")
+		}
+		if o.jsonOut && o.local {
+			return errors.New("--json requires running local CI separately with --require-ci")
+		}
 		if o.parallel < 1 || o.parallel > 16 {
 			return errors.New("--parallel must be 1–16")
 		}
@@ -188,7 +246,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return errors.New("expected project-root .env or .env.NAME")
 		}
 	}
-	if !o.dry && !o.offline {
+	if !o.dry && !o.offline && !o.jsonOut {
 		if e = dialog.requirements(ctx, needsGit(targets), true); e != nil {
 			return e
 		}
@@ -202,7 +260,9 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	owners := map[string]bool{}
 	for _, name := range order {
 		j := &job{name: name, dir: targets[name], work: filepath.Join(temp, name), refs: map[string]string{}}
-		hash, e := ci.Snapshot(ctx, j.dir, j.work)
+		hash, manifest, e := ci.DeploymentSnapshot(ctx, j.dir, j.work)
+		j.manifest = manifest
+		j.cachedOnly = o.offline
 		if e != nil {
 			return e
 		}
@@ -211,11 +271,14 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return fmt.Errorf("%s: %w", name, e)
 		}
 		d := j.spec
-		j.req = rollout{Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline, Force: o.force, Images: map[string]string{}}
+		j.req = rollout{Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}
 		for _, n := range order {
 			j.req.Roots = append(j.req.Roots, c.Projects[n].Remote)
 		}
 		if e = j.topology(c); e != nil {
+			return fmt.Errorf("%s: %w", name, e)
+		}
+		if e = j.releasePlan(ctx, o); e != nil {
 			return fmt.Errorf("%s: %w", name, e)
 		}
 		jobs = append(jobs, j)
@@ -238,6 +301,10 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	}
 	if e = localDocker(ctx); e != nil {
 		return e
+	}
+	certs, err := planCerts(ctx, c, file, s, jobs)
+	if err != nil {
+		return err
 	}
 	var taken map[string]string
 	for _, j := range jobs {
@@ -278,42 +345,56 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if e = j.layout(); e != nil {
 			return e
 		}
+		if j.req.Strategy != "recreate" && j.state.Active != "" {
+			a := (reviewProject{name: j.name, cfg: c, stack: j.stack}).estimate()
+			if !j.state.Healthy || j.state.Compatibility != j.req.Compatibility || len(j.patch) > 0 || int64(a.MemoryMiB) > j.state.Memory>>20 || int64(a.DiskMiB) > j.state.Free>>20 {
+				return errors.New("parallel replacement needs compatible routes, unchanged environment and adequate staging capacity")
+			}
+		}
 		if e = j.plan(ctx, o); e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
 		}
-		fmt.Printf("%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, len(j.refs))
+		fmt.Fprintf(os.Stderr, "%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, len(j.refs))
 		if o.dry && len(j.refs) > 0 {
 			j.transferEstimate(ctx)
 		}
 		a := (reviewProject{name: j.name, cfg: c, stack: j.stack}).estimate()
-		fmt.Printf("  demand estimate · %.2f CPUs · %d MiB RAM · %d MiB disk · %s\n", a.CPUs, a.MemoryMiB, a.DiskMiB, a.Basis)
+		fmt.Fprintf(os.Stderr, "  demand estimate · %.2f CPUs · %d MiB RAM · %d MiB disk · %s\n", a.CPUs, a.MemoryMiB, a.DiskMiB, a.Basis)
 		if int64(a.DiskMiB) > j.state.Free>>20 || j.state.Memory > 0 && int64(a.MemoryMiB) > j.state.Memory>>20 {
-			fmt.Println("  warning · estimate exceeds available resources")
+			fmt.Fprintln(os.Stderr, "  warning · estimate exceeds available resources")
 		}
-		fmt.Println("  dependencies", c.deps(j.name), "· private network · data", j.req.Root+"/data", "· existing secrets preserved unless replacement approved")
+		fmt.Fprintln(os.Stderr, "  dependencies", c.deps(j.name), "· private network · data", j.req.Root+"/data", "· existing secrets preserved unless replacement approved")
 		for _, name := range slices.Sorted(maps.Keys(j.stack.Services)) {
 			svc := j.stack.Services[name]
 			for _, port := range svc.Ports {
-				fmt.Println("  publish", name, port)
+				fmt.Fprintln(os.Stderr, "  publish", name, port)
 			}
 			for _, mount := range svc.Volumes {
-				fmt.Println("  persistent", name, mount)
+				fmt.Fprintln(os.Stderr, "  persistent", name, mount)
 			}
 		}
 		for _, route := range j.req.Routes {
-			fmt.Printf("  %s%s → %s:%d\n", route.Domain, route.Path, route.Service, route.Port)
+			fmt.Fprintf(os.Stderr, "  %s%s → %s:%d\n", route.Domain, route.Path, route.Service, route.Port)
 		}
 		for _, network := range slices.Sorted(maps.Keys(j.networks)) {
-			fmt.Println("  network", network)
+			fmt.Fprintln(os.Stderr, "  network", network)
 		}
 		if len(j.req.Routes) > 0 {
-			fmt.Println("  Caddy · automatic TLS may require public network access")
+			fmt.Fprintln(os.Stderr, "  Caddy · HTTPS policy", c.Proxy.HTTPS)
 		}
 		if j.req.Migration != nil {
-			fmt.Println("  Migration configured · verify backup and compatibility before activation")
+			if j.state.MigrationID == j.req.MigrationID {
+				fmt.Fprintln(os.Stderr, "  Migration inputs unchanged · skip")
+			} else {
+				fmt.Fprintln(os.Stderr, "  Migration inputs changed · verify backup and compatibility before activation")
+			}
 		}
+		fmt.Fprintln(os.Stderr, "  Strategy", j.req.Strategy, "· automatic recovery requested", j.req.AutoRollback)
 	}
 	if o.dry {
+		if o.jsonOut {
+			return deployJSON(jobs, nil)
+		}
 		return nil
 	}
 	var required int64
@@ -321,7 +402,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if j.action == "no-op" {
 			continue
 		}
-		if e = j.prepare(ctx, s, temp); e != nil {
+		if e = j.prepare(ctx, s, o.resume); e != nil {
 			return fmt.Errorf("%s preparation failed before activation: %w", j.name, e)
 		}
 		for _, a := range j.uploads {
@@ -329,6 +410,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		}
 		if required > j.state.Free {
 			return errors.New("combined staging and extraction exceed available disk")
+		}
+	}
+	for _, cert := range certs {
+		if _, e = s.call(ctx, "cert-install", rollout{Cert: cert}, nil); e != nil {
+			return e
 		}
 	}
 	results, err := runJobs(ctx, c, jobs, o.parallel, func(j *job) error {
@@ -340,11 +426,16 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if j.action == "no-op" {
 			return nil
 		}
-		return j.apply(ctx, s, temp)
+		return j.apply(ctx, s)
 	})
-	fmt.Println("Deployment summary")
+	if o.jsonOut {
+		if e = deployJSON(jobs, results); e != nil {
+			return e
+		}
+	}
+	fmt.Fprintln(os.Stderr, "Deployment summary")
 	for _, j := range jobs {
-		fmt.Println(" ", j.name, results[j.name])
+		fmt.Fprintln(os.Stderr, " ", j.name, results[j.name])
 	}
 	return err
 }
@@ -411,6 +502,9 @@ func imageID(ctx context.Context, ref, platform string) string {
 	}
 	return strings.TrimPrefix(id, platform+" ")
 }
+func buildReference(platform, name, source string) string {
+	return fmt.Sprintf("glx-build-%x:%s", sha256.Sum256([]byte(platform+":"+name)), source)
+}
 func (j *job) plan(ctx context.Context, o deployOptions) error {
 	st := j.state
 	if st.Platform != "linux/amd64" && st.Platform != "linux/arm64" {
@@ -422,7 +516,7 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		ref := v.Image
 		_, build := j.spec.Builds[name]
 		if build {
-			ref = fmt.Sprintf("glx-build-%x:%s", sha256.Sum256([]byte(st.Platform+":"+name)), j.req.Source)
+			ref = buildReference(st.Platform, name, j.req.Source)
 		}
 		id := imageID(ctx, ref, st.Platform)
 		if id == "" && o.offline {
@@ -447,7 +541,7 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		}
 	}
 	j.action = planAction(st.Active != "", same, o.force)
-	if j.action != "no-op" && o.offline && len(j.req.Routes) > 0 {
+	if j.action != "no-op" && (o.offline || o.serverOffline) && slices.ContainsFunc(j.req.Routes, func(r endpoint) bool { return r.TLS == "" || r.TLS == "auto" }) {
 		return errors.New("offline: routed activation requires TLS network access")
 	}
 	return ctx.Err()
@@ -475,18 +569,18 @@ func (j *job) transferEstimate(ctx context.Context) {
 		}
 		known += n
 	}
-	fmt.Printf("  local image sizes · %d bytes uncompressed · %d unknown · remote reuse and compression pending\n", known, unknown)
+	fmt.Fprintf(os.Stderr, "  local image sizes · %d bytes uncompressed · %d unknown · remote reuse and compression pending\n", known, unknown)
 }
 
-func (j *job) prepare(ctx context.Context, s connection, temp string) error {
+func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 	for _, name := range slices.Sorted(maps.Keys(j.refs)) {
 		ref := j.refs[name]
-		if b, build := j.spec.Builds[name]; build && !j.req.Offline {
+		if b, build := j.spec.Builds[name]; build && !j.cachedOnly {
 			args := []string{"buildx", "build", "--builder", "default", "--load", "--platform", j.state.Platform, "-t", ref, "-f", filepath.Join(j.work, b.Context, b.Dockerfile)}
 			if b.Target != "" {
 				args = append(args, "--target", b.Target)
 			}
-			fmt.Println("Building", j.name, name, j.state.Platform)
+			fmt.Fprintln(os.Stderr, "Building", j.name, name, j.state.Platform)
 			if _, e := dockerOutput(ctx, append(args, filepath.Join(j.work, b.Context))...); e != nil {
 				return fmt.Errorf("check BuildKit and %s support: %w", j.state.Platform, e)
 			}
@@ -521,7 +615,11 @@ func (j *job) prepare(ctx context.Context, s connection, temp string) error {
 			continue
 		}
 		seen[id] = true
-		a, e := packImage(ctx, id, temp)
+		dir, e := cacheDir()
+		if e != nil {
+			return e
+		}
+		a, e := cachedArchive(ctx, id, dir, resume)
 		if e != nil {
 			return e
 		}
@@ -529,7 +627,7 @@ func (j *job) prepare(ctx context.Context, s connection, temp string) error {
 		if space > inventory.Free {
 			return errors.New("insufficient target disk space")
 		}
-		fmt.Printf("%s · %s · measured %d compressed bytes\n", j.name, name, a.Bytes)
+		fmt.Fprintf(os.Stderr, "%s · %s · measured %d compressed bytes\n", j.name, name, a.Bytes)
 		j.uploads = append(j.uploads, a)
 	}
 	doc := map[string]any{"services": j.stack.Services}
@@ -541,41 +639,22 @@ func (j *job) prepare(ctx context.Context, s connection, temp string) error {
 		return e
 	}
 	j.req.Compose = string(data)
+	if j.req.Strategy != "recreate" && j.state.Active != "" {
+		for _, route := range j.req.Routes {
+			v := j.stack.Services[route.Service]
+			v.Networks["edge"] = map[string]any{"aliases": []string{previewAlias(j.req.Root, j.req.Release, route.Service)}}
+		}
+		buf, err := yaml.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		j.req.Preview = string(buf)
+	}
 	return nil
 }
 
-func archiveName(temp, id string) string {
-	return filepath.Join(temp, strings.TrimPrefix(id, "sha256:")+".gz")
-}
-
-type counter int64
-
-func (n *counter) Write(p []byte) (int, error) { *n += counter(len(p)); return len(p), nil }
-func packImage(ctx context.Context, id, temp string) (artifact, error) {
-	a := artifact{ID: id}
-	f, e := os.Create(archiveName(temp, id))
-	if e != nil {
-		return a, e
-	}
-	h := sha256.New()
-	z := gzip.NewWriter(io.MultiWriter(f, h))
-	var size counter
-	cmd := exec.CommandContext(ctx, "docker", "image", "save", id)
-	cmd.Stdout = io.MultiWriter(z, &size)
-	if e = errors.Join(cmd.Run(), z.Close(), f.Close()); e != nil {
-		return a, fmt.Errorf("save image: %w", e)
-	}
-	info, e := os.Stat(f.Name())
-	if e != nil {
-		return a, e
-	}
-	a.Sum = fmt.Sprintf("%x", h.Sum(nil))
-	a.Bytes = info.Size()
-	a.Size = int64(size)
-	return a, nil
-}
-
 type uploadProgress struct {
+	name        string
 	start, last time.Time
 	total, n    int64
 }
@@ -585,40 +664,21 @@ func (p *uploadProgress) Write(b []byte) (int, error) {
 	if time.Since(p.last) > time.Second || p.n == p.total {
 		elapsed := time.Since(p.start)
 		speed := float64(p.n) / elapsed.Seconds()
-		fmt.Fprintf(os.Stderr, "%d/%d bytes · %.1f MiB/s · ETA %.1fs · elapsed %s\n", p.n, p.total, speed/(1<<20), float64(p.total-p.n)/speed, elapsed.Round(time.Millisecond))
+		fmt.Fprintf(os.Stderr, "%s · %d/%d bytes · %.1f MiB/s · ETA %.1fs · elapsed %s\n", p.name, p.n, p.total, speed/(1<<20), float64(p.total-p.n)/speed, elapsed.Round(time.Millisecond))
 		p.last = time.Now()
 	}
 	return len(b), nil
 }
-func (j *job) apply(ctx context.Context, s connection, temp string) error {
+func (j *job) apply(ctx context.Context, s connection) error {
 	for _, a := range j.uploads {
-		r := j.req
-		r.Upload = a
-		var err error
-		for attempt := 0; attempt < 3; attempt++ {
-			if attempt > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(time.Second << attempt):
-				}
-			}
-			f, e := os.Open(archiveName(temp, a.ID))
-			if e != nil {
-				return e
-			}
-			_, err = s.call(ctx, "upload", r, io.TeeReader(f, &uploadProgress{start: time.Now(), total: a.Bytes}))
-			f.Close()
-			if err == nil {
-				break
-			}
-		}
-		if err != nil {
+		if err := j.upload(ctx, s, a); err != nil {
 			return err
 		}
 	}
 	req := j.req
 	req.EnvPatch = j.patch
+	req.Manifest = j.manifest
+	req.Commit = j.commit
 	_, e := s.call(ctx, "activate", req, nil)
 	return e
 }
