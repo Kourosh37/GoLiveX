@@ -21,7 +21,7 @@
 
 ## Project status
 
-GoLiveX v0.4 runs [local CI](docs/local-ci.md) with Docker, prepares Ubuntu hosts and manages Caddy over SSH. Deployment is on the roadmap.
+The v0.5.0 development preview adds [Compose deployments and project environments](docs/deployment.md) to [local CI](docs/local-ci.md), Ubuntu setup and Caddy management. Test on a disposable host before use.
 
 ## Install
 
@@ -50,6 +50,9 @@ glx help                 # Explore the CLI
 glx ci init              # Generate glx-ci.yaml in a project
 glx ci                   # Run all configured checks in Docker
 glx init                 # Create golivex.yaml interactively
+glx env validate api     # Check local .env keys for one project
+glx deploy --dry-run     # Inspect selected releases over SSH
+glx deploy api           # Build and activate one project
 glx config validate      # Check the schema without contacting a server
 glx config show          # Print normalized YAML
 glx config edit          # Validate an edited copy before replacing the original
@@ -60,7 +63,7 @@ glx update               # Check GitHub and install a newer stable release
 glx uninstall            # Confirm removal of the user installation
 ```
 
-**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI may download images and dependencies. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
+**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI and deployment may download images and dependencies. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
 
 Installers and updates show download progress in interactive terminals. For unattended removal use `glx uninstall --yes`. Project files stay intact. Linux and macOS keep the shared `~/.local/bin` PATH entry. Windows schedules removal of the executable and its dedicated user PATH entry on exit. Reopen your terminal afterward.
 
@@ -125,7 +128,7 @@ glx server ssh         # Interactive OpenSSH session
 
 - Defaults are UTC, NTP, and 2 GiB of persistent swap on hosts below 4 GiB RAM with no active swap and more than 4 GiB free. Use `swap: off` to skip swap creation. Existing swap stays in place.
 - Setup can install Ubuntu Docker and Compose packages and enable the daemon. Adding missing JSON log limits (10 MiB, three files) **restarts Docker and can interrupt services**. Existing limits are preserved. Defaults apply to newly created containers. Use `log_rotation: false` to skip this step. With `docker: false` a working engine and Compose must already exist.
-- Setup creates the shared `glx-proxy` bridge, service directories, `images/`, `data/` and missing empty `.env` files. Existing application files are preserved. Application Compose deployment is planned for a later version.
+- Setup creates the shared `glx-proxy` bridge, service directories, `images/`, `data/` and missing empty `.env` files. Existing application files are preserved. Use [glx deploy](docs/deployment.md) to activate a project after setup.
 - Security checks use local APT metadata and SSH defaults. They do not update packages, change login policies or open firewall ports.
 
 ### Caddy
@@ -190,9 +193,9 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-Next milestone · [v0.5.0 deployment plan and developer handoff](docs/deployment-handoff.md)
+In development · [v0.5.0 preview](docs/deployment.md) · [original handoff](docs/deployment-handoff.md)
 
-- [ ] **First deployment** — local builds and Compose health checks.
+- [ ] **First deployment** — finish disposable SSH, cross-platform and TLS verification.
 - [x] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
 - [ ] **Release management** — incremental transfers, deployment locks and rollback to compatible releases.
 - [ ] **Recovery** — database backups, restore verification and migration to a new host.
