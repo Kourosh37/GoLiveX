@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="#project-status"><img alt="Status: Preview" src="https://img.shields.io/badge/status-preview-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
+  <a href="#project-status"><img alt="Status: v1.0.0" src="https://img.shields.io/badge/status-v1.0.0-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
   <a href="#commands"><img alt="CLI: glx" src="https://img.shields.io/badge/cli-glx-91d7ff?style=flat-square&amp;labelColor=102c43"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-c4b5fd?style=flat-square&amp;labelColor=102c43"></a>
 </p>
@@ -21,7 +21,11 @@
 
 ## Project status
 
-The v0.15.0 development build adds [security audits, deployment checks and guarded SSH and firewall changes](docs/security.md). It supports [monitoring history, uptime and alerts](docs/monitoring.md). It includes [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+**GoLiveX v1.0.0** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). Read the [release notes and upgrade guide](docs/v1.md) for compatibility and verification scope.
+
+- Start with [SSH enrollment](docs/ssh-init.md), [workspaces](docs/workspaces.md), [server profiles](docs/fleet.md) and [offline HTTPS](docs/offline-https.md).
+- Operate services from the [terminal dashboard](docs/dashboard.md). Inspect [logs and services](docs/services.md), [alerts](docs/monitoring.md) and [security policies](docs/security.md).
+- Review [local CI](docs/local-ci.md), [deployment recovery](docs/releases.md), [database operations](docs/databases.md), [project backup and migration](docs/project-backups.md) and [load tests](docs/reliability.md).
 
 ## Install
 
@@ -55,7 +59,9 @@ glx dockerize --verify   # Verify a trusted app before writing files
 glx doctor --install     # Inspect prerequisites and offer installation
 glx ci init              # Generate glx-ci.yaml in a project
 glx ci                   # Run all configured checks in Docker
-glx init                 # Create golivex.yaml interactively
+glx init                 # Select an existing key or enroll via password
+glx dashboard --read-only # Browse hosts, services, metrics, logs and alerts
+glx dashboard             # Include operational commands
 glx env import api --from .env.production --dry-run
 glx fix api --env-file .env.production
 glx check api --env-file .env.golivex
@@ -98,7 +104,7 @@ Run `glx ci init` from a trusted checkout, review the generated pipeline, then t
 
 ### Project configuration
 
-Run `glx init` from your workspace. Choose Caddy for automatic HTTPS or select None to omit the domain. Add each service separately. Use the arrow keys to select, Enter to confirm and Ctrl+C to cancel. Existing files are preserved. Pass `-c staging.yaml` to choose another file.
+Run `glx init` from your workspace. Select [first-time password login](docs/ssh-init.md) to create and verify a dedicated key, or keep an existing key or agent. Choose Caddy for automatic HTTPS or select None to omit the domain. Add each service separately. Use the arrow keys to select, Enter to confirm and Ctrl+C to cancel. Existing files are preserved. Pass `-c staging.yaml` to choose another file.
 
 ```yaml
 version: 1
@@ -214,12 +220,11 @@ glx proxy reload     # Validate first, then reload
 
 ## Publishing a release
 
-Run the release tests and review the [deployment checks](docs/deployment-handoff.md). Run these commands from a clean, reviewed main branch only when ready to publish.
+Run the release tests and review the [deployment checks](docs/deployment-handoff.md). For the prepared local annotated v1.0.0 tag, verify that it points to the reviewed main commit before pushing.
 
 ```sh
 git push origin main
-git tag -a v0.15.0 -m "GoLiveX v0.15.0"
-git push origin v0.15.0
+git push origin refs/tags/v1.0.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -278,9 +283,9 @@ The next phase focuses on managing multiple hosts and environments.
 | v0.13.0 | [Server profiles, environments, coordinated deployments and image promotion](docs/fleet.md) |
 | v0.14.0 | [Resource history, health probes, uptime and incident notifications](docs/monitoring.md) |
 | v0.15.0 | [Server hardening, firewall and SSH access management, container and secret checks](docs/security.md) |
-| v0.16.0 | Interactive terminal dashboard for projects, hosts, live metrics and actions |
-| v0.17.0 | Performance and reliability, failure recovery, load tests and compatibility |
-| v1.0.0 | Stable public release |
+| v0.16.0 | [Interactive dashboard](docs/dashboard.md) and [first SSH login](docs/ssh-init.md) |
+| v0.17.0 | [Performance, recovery, load tests and compatibility](docs/reliability.md) |
+| v1.0.0 | [Stable release and upgrade guide](docs/v1.md) |
 
 Have a deployment scenario you want GoLiveX to support? [Open an issue](https://github.com/Kourosh37/GoLiveX/issues) with your setup and expected workflow. Keep credentials, private keys and production data out of examples.
 

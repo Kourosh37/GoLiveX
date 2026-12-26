@@ -1,4 +1,4 @@
-# Deployment preview for v0.15.0
+# Deployment with GoLiveX v1.0.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
@@ -6,7 +6,7 @@ Use [server profiles](fleet.md) to target one host, deploy an environment group 
 
 ## Starting without Docker files
 
-The preview expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Start with [glx analyze](analyze.md) in v0.6.0 to discover project requirements. Use [glx dockerize](dockerize.md) for generation and verification. Use [reviewed import and readiness checks](environment.md) to prepare a separate production file and deploy with `--env-file`.
+Deployment expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Start with [glx analyze](analyze.md) in v0.6.0 to discover project requirements. Use [glx dockerize](dockerize.md) for generation and verification. Use [reviewed import and readiness checks](environment.md) to prepare a separate production file and deploy with `--env-file`.
 
 ## Project files
 

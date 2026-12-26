@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.15.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
+GoLiveX v1.0.0 includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -63,8 +63,14 @@ Review [resource history, uptime and alert delivery](monitoring.md). Collect a s
 
 Review [workspace security and guarded access changes](security.md). Audit locally, verify private files and test compatible container isolation before enforcing deployment checks. Rehearse server changes with an independent recovery console.
 
-## Remaining milestones
+## v0.16.0 — Interactive operations
 
-1. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
-2. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
-3. **v1.0.0** targets a stable public release.
+[First SSH login](ssh-init.md) provisions a dedicated identity. The [terminal dashboard](dashboard.md) brings host and project views, logs, metrics and operational commands together.
+
+## v0.17.0 — Performance and recovery
+
+Review [load tests and recovery](reliability.md) for worker limits, interrupted transfers and resumable deployment.
+
+## v1.0.0 — Stable CLI
+
+See [upgrade notes and release verification](v1.md). Existing version 1 workspaces keep their settings.

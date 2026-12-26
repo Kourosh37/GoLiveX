@@ -15,7 +15,7 @@ The scheduler fixture uses 4,096 jobs in 32 dependency chains with eight concurr
 
 ## Recovery checklist
 
-1. Stop other deployments. Check `glx release status PROJECT` and `glx releases PROJECT` on each affected server.
+1. Stop other deployments. Check `glx recovery status PROJECT` and `glx releases PROJECT` on each affected server.
 2. Resolve a pending release using the [release recovery guide](releases.md). Inspect migration state and backups before applying any rollback.
 3. For an interrupted upload, retry `glx deploy PROJECT --resume --dry-run` then `glx deploy PROJECT --resume`. Keep the same immutable images. Avoid cache cleanup during transfer.
 4. Verify `glx service status PROJECT`, application routes, persistent data and the active release. Check [monitoring](monitoring.md) for stale samples and alerts.
