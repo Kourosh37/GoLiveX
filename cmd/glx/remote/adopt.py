@@ -61,11 +61,17 @@ def legacy_inventory():
                 status=row["State"]["Status"],
                 exit_code=row["State"]["ExitCode"],
                 restart=restart,
-                mounts=[m["Source"] for m in row["Mounts"] if m.get("Source")],
+                # Docker may reorder mounts between inspect calls. Keep the
+                # source-to-target mapping so swaps still invalidate a plan.
+                mounts=sorted(m["Source"] for m in row["Mounts"] if m.get("Source")),
+                mountBindings=sorted(
+                    (m.get("Source", ""), m["Destination"], m["Type"], m.get("RW"))
+                    for m in row["Mounts"]
+                ),
                 volumeDestinations={
                     m["Destination"]: m["Name"] for m in row["Mounts"] if m.get("Name")
                 },
-                volumes=[m["Name"] for m in row["Mounts"] if m.get("Name")],
+                volumes=sorted(m["Name"] for m in row["Mounts"] if m.get("Name")),
                 ports=sorted(
                     {
                         b["HostPort"]

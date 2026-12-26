@@ -123,6 +123,56 @@ class AdoptionTest(unittest.TestCase):
         with self.assertRaisesRegex(adopt.Failure, "Pinned legacy"):
             self.call("plan")
 
+    def test_mount_order_is_stable_but_changed_bindings_block_staging(self):
+        self.inv.stop()
+        mounts = [
+            dict(
+                Type="volume",
+                Name="db",
+                Source=str(self.src),
+                Destination="/db",
+                RW=True,
+            ),
+            dict(
+                Type="volume",
+                Name="state",
+                Source="/srv/state",
+                Destination="/state",
+                RW=False,
+            ),
+        ]
+        row = dict(
+            Id="cid",
+            Name="/legacy",
+            Image="image",
+            Mounts=mounts,
+            Config=dict(Labels={}, Image="example"),
+            HostConfig=dict(RestartPolicy=dict(Name="no")),
+            NetworkSettings={},
+            State=dict(Status="running", ExitCode=0),
+        )
+        self.targets[0]["Legacy"].update(
+            Manual=False, Containers=["legacy"], Exclude=["volume:db", "volume:state"]
+        )
+
+        def inspect(*args):
+            return "cid" if args[0] == "ps" else json.dumps([row])
+
+        with (
+            patch.object(adopt.shutil, "which", return_value="docker"),
+            patch.object(adopt, "docker", side_effect=inspect),
+        ):
+            self.call("plan")
+            mounts.reverse()
+            self.call("stage")
+            mounts[0]["Destination"], mounts[1]["Destination"] = (
+                mounts[1]["Destination"],
+                mounts[0]["Destination"],
+            )
+            with self.assertRaisesRegex(adopt.Failure, "Legacy state changed"):
+                self.call("copy")
+            self.assertIn("no journal", str(self.call("status")))
+
     def test_changed_env(self):
         self.call("plan")
         (self.old / ".env").write_text("KEY=changed\n")
