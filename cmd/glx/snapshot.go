@@ -181,7 +181,7 @@ func addSnapshots(root *cobra.Command, ctx context.Context, file *string) {
 			if action == "migrate" {
 				target := o.to
 				if !strings.HasSuffix(target, ".yaml") && !strings.HasSuffix(target, ".yml") && label.MatchString(target) {
-					target = filepath.Join(filepath.Dir(*file), ".golivex", "servers", target+".yaml")
+					target = filepath.Join(fleetFor(*file).dir, target+".yaml")
 				}
 				dest, err = load(target)
 				if err != nil {

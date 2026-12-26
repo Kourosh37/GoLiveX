@@ -288,7 +288,20 @@ def candidate(text, req):
             check(r["Path"] not in paths, "Caddy route already owned by another project")
             identity = root + ("/" + r["Preview"] if r.get("Preview") else "")
             alias = "glx-" + digest(identity + "/" + r["Service"])[:20]
-            paths[r["Path"]] = f'{alias}:{r["Port"]}'
+            upstream = f'{alias}:{r["Port"]}'
+            peers = r.get("Upstreams") or []
+            if peers:
+                policy = r.get("Balance") or "round_robin"
+                health = r.get("HealthPath") or "/"
+                check(policy in ("round_robin","first","least_conn") and
+                      re.fullmatch(r"/[a-zA-Z0-9_./-]*",health) and
+                      all(re.fullmatch(r"[a-zA-Z0-9.-]+:[0-9]{1,5}",p) for p in peers),
+                      "Invalid upstream pool")
+                upstream += " " + " ".join(peers) + " {\n"
+                upstream += f"            lb_policy {policy}\n            health_uri {health}\n"
+                upstream += "            health_interval 10s\n            health_timeout 3s\n"
+                upstream += "            fail_duration 15s\n            lb_try_duration 3s\n        }"
+            paths[r["Path"]] = upstream
     lines = [BEGIN + json.dumps(owners, sort_keys=True)]
     for site, paths in sorted(sites.items()):
         check(not re.search(r"(?im)^\s*(?:https?://)?" + re.escape(site) + r"(?=[,:\s{])", text),
@@ -965,6 +978,35 @@ def inventory(roots, full=False, retries=2):
     return result
 
 
+def profile_state(root, req):
+    active = json.loads(read(root/"images"/"active.json") or "{}")
+    if req["Action"] == "profile-info":
+        keys = sorted(key for key, sep, _ in (line.partition("=") for line in read(root/".env").splitlines())
+                      if sep and re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]*", key))
+        return dict(Keys=keys, ActiveRelease=active.get("Release",""),
+                    Active=active.get("Source",""), Images=active.get("Images",{}))
+    check(active.get("Health") == "passed", "Promotion requires a verified active release")
+    dependency(root)
+    routed(active.get("Routes"))
+    if req["Action"] == "promotion-export":
+        image = req["Target"]
+        check(req["Expected"] == active["Release"] and image in active["Images"].values()
+              and re.fullmatch("sha256:[0-9a-f]{64}", image), "Source release or image changed")
+        with subprocess.Popen(["docker","image","save",image],stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                backup_stream(proc.stdout,None)
+                check(proc.wait()==0,"Image export failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        return {}
+    arch = {"x86_64":"amd64", "aarch64":"arm64"}.get(platform.machine())
+    check(arch, "Unsupported promotion platform")
+    return dict(Platform="linux/"+arch, ActiveRelease=active["Release"], Active=active["Source"],
+                Images=active["Images"], Commit=active.get("Commit",""))
+
+
 def dependency(root):
     active = json.loads(read(root/"images"/"active.json") or "{}")
     file = root/"docker-compose.yaml"
@@ -1093,6 +1135,9 @@ def dispatch(req, stream):
             return release_action(root, req)
     if action in ("grant", "revoke"):
         return access(root, action, req["Access"])
+    if action in ("profile-info", "promotion", "promotion-export"):
+        with lock(root):
+            return profile_state(root, req)
     if action == "dependency":
         return dependency(root)
     if action == "readiness":

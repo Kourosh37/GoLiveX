@@ -22,9 +22,10 @@ type setupOptions struct {
 }
 
 type config struct {
-	Version int
-	Name    string
-	Server  struct {
+	Environment string `yaml:"environment,omitempty"`
+	Version     int
+	Name        string
+	Server      struct {
 		Host, User string
 		Port       int
 		Identity   string       `yaml:"identity,omitempty"`
@@ -39,6 +40,8 @@ type config struct {
 	Projects map[string]project
 }
 type project struct {
+	EnvFile      string   `yaml:"env_file,omitempty"`
+	Requires     []string `yaml:"requires,omitempty"`
 	Path, Remote string
 	Domain       string      `yaml:"domain,omitempty"`
 	Routes       *[]endpoint `yaml:"routes,omitempty"`
@@ -73,6 +76,8 @@ func hostname(s string) bool {
 }
 func (c config) validate() error {
 	switch {
+	case c.Environment != "" && (!label.MatchString(c.Environment) || !candidateEnv(".env."+c.Environment)):
+		return errors.New("invalid environment name")
 	case c.Version != 1:
 		return errors.New("version: set schema version to 1")
 	case !label.MatchString(c.Name):

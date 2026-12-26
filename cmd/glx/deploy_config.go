@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -15,8 +18,11 @@ import (
 
 type buildSpec struct{ Context, Dockerfile, Target string }
 type endpoint struct {
-	TLS                   string `yaml:"-" json:",omitempty"`
-	Slot                  string `yaml:"-" json:",omitempty"`
+	Upstreams             []string `yaml:"upstreams,omitempty" json:",omitempty"`
+	Balance               string   `yaml:"balance,omitempty" json:",omitempty"`
+	HealthPath            string   `yaml:"health_path,omitempty" json:",omitempty"`
+	TLS                   string   `yaml:"-" json:",omitempty"`
+	Slot                  string   `yaml:"-" json:",omitempty"`
 	Service, Path, Domain string
 	Port                  int
 }
@@ -198,6 +204,9 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 		if !has(x.Service) || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {
 			return d, p, errors.New("invalid HTTP endpoint")
 		}
+		if e := validatePool(x, i < len(d.Routes)); e != nil {
+			return d, p, e
+		}
 		if i >= len(d.Routes) {
 			if x.Domain != "" {
 				return d, p, errors.New("checks use internal addresses")
@@ -230,4 +239,29 @@ func planAction(active, same, force bool) string {
 		return "no-op"
 	}
 	return "update"
+}
+
+func validatePool(ep endpoint, route bool) error {
+	if len(ep.Upstreams) == 0 {
+		if ep.Balance != "" || ep.HealthPath != "" {
+			return errors.New("balance and health_path require upstreams")
+		}
+		return nil
+	}
+	if !route || !slices.Contains([]string{"", "first", "round_robin", "least_conn"}, ep.Balance) || len(ep.Upstreams) > 32 {
+		return errors.New("configure up to 32 route upstreams with first, round_robin or least_conn")
+	}
+	if ep.HealthPath != "" && (!routePath.MatchString(ep.HealthPath) || path.Clean(ep.HealthPath) != ep.HealthPath) {
+		return errors.New("invalid load balancer health path")
+	}
+	seen := map[string]bool{}
+	for _, addr := range ep.Upstreams {
+		h, p, e := net.SplitHostPort(addr)
+		port, err := strconv.Atoi(p)
+		if e != nil || err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != p || seen[addr] || (!hostname(h) && net.ParseIP(h).To4() == nil) || strings.ContainsAny(addr, "[]") {
+			return errors.New("upstreams must be distinct hostname:port or IPv4:port addresses")
+		}
+		seen[addr] = true
+	}
+	return nil
 }

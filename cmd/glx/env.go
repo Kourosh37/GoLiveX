@@ -105,7 +105,7 @@ func manageEnvFile(ctx context.Context, file, name, action string, force bool, s
 		}
 		return validateEnv(envPlan{patch: runtime}.apply(""), d)
 	}
-	path := filepath.Join(dir, ".env")
+	path := filepath.Join(dir, c.envPath(name))
 	original, e := privateEnv(path)
 	exists := e == nil
 	if e != nil && (!os.IsNotExist(e) || action != "init" && action != "pull") {

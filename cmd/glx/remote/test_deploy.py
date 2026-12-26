@@ -1,5 +1,7 @@
 import hashlib
 import io
+import os
+import subprocess
 import json
 import tempfile
 import unittest
@@ -33,6 +35,46 @@ class DeploymentTest(unittest.TestCase):
         p = patch.object(deploy, name, **kwargs)
         self.addCleanup(p.stop)
         return p.start()
+
+    def test_profile_state(self):
+        state = deploy.profile_state(self.root, dict(Action="profile-info"))
+        self.assertEqual(state["Keys"], ["KEEP"])
+        self.assertNotIn("private-value", str(state))
+        with self.assertRaisesRegex(deploy.Failure, "verified"):
+            deploy.profile_state(self.root, dict(Action="promotion"))
+        image = "sha256:" + "a"*64
+        record = dict(Release="stable", Health="passed", Source="hash", Commit="tested",
+                      Images={"app": image}, Checks=[], Env=deploy.stamp(self.env),
+                      Compose=deploy.digest("services: {}"))
+        (self.root/"docker-compose.yaml").write_text("services: {}")
+        (self.images/"active.json").write_text(json.dumps(record))
+        state = deploy.profile_state(self.root, dict(Action="promotion"))
+        self.verify.assert_called_once()
+        self.assertEqual(state["Images"], record["Images"])
+        self.assertEqual(state["Commit"], "tested")
+        for release, target in [("older", image), ("stable", "sha256:" + "b"*64)]:
+            with self.assertRaisesRegex(deploy.Failure, "changed"):
+                deploy.profile_state(self.root, dict(Action="promotion-export",
+                                                     Expected=release, Target=target))
+        self.env.write_text("KEEP=other")
+        with self.assertRaisesRegex(deploy.Failure, "changed"):
+            deploy.profile_state(self.root, dict(Action="promotion"))
+
+    def test_proxy_pool(self):
+        route = dict(Domain="api.example.org", Path="/", Service="app", Port=8080,
+                     Upstreams=["10.1.1.2:8080"], HealthPath="/ready", Balance="first")
+        self.req["Routes"] = [route]
+        text = deploy.candidate("", self.req)
+        self.assertIn("lb_policy first", text)
+        self.assertIn("health_uri /ready", text)
+        self.assertIn(":8080 10.1.1.2:8080", text)
+        if os.getenv("GLX_TEST_DOCKER") == "1":
+            subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--pull", "never",
+                            "caddy:2-alpine", "caddy", "validate", "--config", "-", "--adapter", "caddyfile"],
+                           input=text, text=True, check=True, stdout=subprocess.PIPE)
+        route["Upstreams"] = ["host:80\n}"]
+        with self.assertRaisesRegex(deploy.Failure, "pool"):
+            deploy.candidate("", self.req)
 
     def test_plan_and_race(self):
         before = list(self.root.rglob("*"))

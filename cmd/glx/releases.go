@@ -32,7 +32,7 @@ func previewAlias(root, release, service string) string {
 	return fmt.Sprintf("glx-%.20x", sha256.Sum256([]byte(root+"/"+release+"/"+service)))
 }
 func (j *job) releasePlan(ctx context.Context, o deployOptions) error {
-	if b, e := exec.CommandContext(ctx, "git", "-C", j.dir, "rev-parse", "--verify", "HEAD").Output(); e == nil {
+	if b, e := exec.CommandContext(ctx, "git", "-C", j.dir, "rev-parse", "--verify", "HEAD").Output(); e == nil && j.promotion == nil {
 		j.commit = strings.TrimSpace(string(b))
 	}
 	j.req.AutoRollback = o.autoRollback

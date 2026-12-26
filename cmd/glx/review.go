@@ -105,12 +105,19 @@ func reviewCommand(ctx context.Context, file *string, action string) *cobra.Comm
 		if p.specErr != nil {
 			return fmt.Errorf("check production deployment files first: %w", p.specErr)
 		}
+		reviewFile := reviewed
+		if p.cfg.Environment != "" {
+			reviewFile += "." + p.cfg.Environment
+		}
+		if source == "" && p.cfg.envPath(p.name) != ".env" {
+			source = p.cfg.envPath(p.name)
+		}
 		srcName, e := selectEnv(p.dir, source, action == "fix")
 		if e != nil {
 			return e
 		}
-		if srcName == reviewed && action == "import" {
-			return errors.New("choose a source different from " + reviewed)
+		if srcName == reviewFile && action == "import" {
+			return errors.New("choose a source different from " + reviewFile)
 		}
 		src, e := readAssignments(p.dir, srcName)
 		if e != nil {
@@ -121,8 +128,8 @@ func reviewCommand(ctx context.Context, file *string, action string) *cobra.Comm
 		if e != nil {
 			return e
 		}
-		path := filepath.Join(p.dir, reviewed)
-		dest := reviewed
+		path := filepath.Join(p.dir, reviewFile)
+		dest := reviewFile
 		var original string
 		exists := true
 		if remote {
@@ -148,10 +155,10 @@ func reviewCommand(ctx context.Context, file *string, action string) *cobra.Comm
 		if e != nil {
 			return e
 		}
-		if srcName == reviewed && !remote && (!exists || !maps.Equal(src, old)) {
+		if srcName == reviewFile && !remote && (!exists || !maps.Equal(src, old)) {
 			return errors.New("review file changed; retry")
 		}
-		plan := planEnvironment(values, old, p.spec, p.stack, planOptions{fix: action == "fix", replace: replace || srcName == reviewed && action == "fix", generate: action != "diff"})
+		plan := planEnvironment(values, old, p.spec, p.stack, planOptions{fix: action == "fix", replace: replace || srcName == reviewFile && action == "fix", generate: action != "diff"})
 		out := c.OutOrStdout()
 		fmt.Fprintf(out, "%s · %s → %s · runtime keys only\n", p.name, srcName, dest)
 		for _, k := range slices.Sorted(maps.Keys(src)) {
@@ -189,8 +196,8 @@ func reviewCommand(ctx context.Context, file *string, action string) *cobra.Comm
 				return nil
 			}
 		}
-		fmt.Fprintln(out, "  write", reviewed, "with mode 0600")
-		if e = checkEnvIgnored(ctx, p.dir, reviewed); e != nil {
+		fmt.Fprintln(out, "  write", reviewFile, "with mode 0600")
+		if e = checkEnvIgnored(ctx, p.dir, reviewFile); e != nil {
 			return e
 		}
 		if dry {

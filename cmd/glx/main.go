@@ -65,6 +65,7 @@ func root(ctx context.Context) *cobra.Command {
 			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 			return nil
 		}), command("update", "Download a newer stable GitHub release", "update", func() error { return update(ctx) }))
+	addFleet(r, ctx, &file)
 	return r
 }
 func main() {

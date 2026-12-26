@@ -20,6 +20,15 @@ import (
 )
 
 func (c config) validateProject(p project) error {
+	if p.EnvFile != "" && !candidateEnv(p.EnvFile) {
+		return errors.New("env_file must be a project-root .env or .env.NAME")
+	}
+	for _, ref := range p.Requires {
+		host, name, ok := strings.Cut(ref, "/")
+		if !ok || !label.MatchString(host) || !label.MatchString(name) {
+			return errors.New("requires entries must be SERVER/PROJECT")
+		}
+	}
 	if p.Memory < 0 || p.Disk < 0 || p.Memory > 1<<30 || p.Disk > 1<<30 || math.IsNaN(p.CPU) || p.CPU < 0 || p.CPU > 65536 {
 		return errors.New("invalid capacity estimate")
 	}
@@ -29,6 +38,9 @@ func (c config) validateProject(p project) error {
 	if p.Routes != nil {
 		seen := map[string]bool{}
 		for _, r := range *p.Routes {
+			if err := validatePool(r, true); err != nil {
+				return err
+			}
 			key := strings.ToLower(r.Domain) + r.Path
 			if !hostname(r.Domain) || !strings.Contains(r.Domain, ".") || c.Proxy.Type != "caddy" || !dnsLabel.MatchString(r.Service) || r.Port < 1 || r.Port > 65535 || !routePath.MatchString(r.Path) || path.Clean(r.Path) != r.Path || seen[key] {
 				return fmt.Errorf("invalid or duplicate route %s", key)
@@ -224,7 +236,7 @@ func defaultRoute(d deployment, service string, port int) (endpoint, error) {
 			continue
 		}
 		r := endpoint{Service: ep.Service, Port: ep.Port, Path: "/"}
-		if !slices.Contains(options, r) {
+		if !slices.ContainsFunc(options, func(v endpoint) bool { return v.Service == r.Service && v.Port == r.Port }) {
 			options = append(options, r)
 		}
 	}

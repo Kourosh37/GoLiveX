@@ -252,6 +252,9 @@ func (p reviewProject) check(ctx context.Context, source string, remote bool) re
 }
 
 func (p reviewProject) checkEnvironment(ctx context.Context, source string, existing assignments, r *readiness) {
+	if source == "" && p.cfg.envPath(p.name) != ".env" {
+		source = p.cfg.envPath(p.name)
+	}
 	name, e := selectEnv(p.dir, source, true)
 	if e != nil {
 		r.add("environment", "blocker", e.Error()+". Use --env-file.")

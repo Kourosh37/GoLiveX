@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Kourosh37/GoLiveX/internal/ci"
@@ -32,6 +33,12 @@ var deployScript string
 var operationsScript string
 
 type deployOptions struct {
+	targets                             []string
+	hostParallel                        int
+	promotion                           *promotion
+	confirm                             string
+	batch                               *batchHost
+	buildLock                           *sync.Mutex
 	serverOffline                       bool
 	autoRollback, jsonOut               bool
 	strategy                            string
@@ -43,6 +50,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	Commit                                    string
 	BackupID, Filename, Checksum              string
 	Metadata                                  json.RawMessage
 	Ubuntu                                    string
@@ -110,6 +118,7 @@ type rollout struct {
 	Offline, Force                                                bool
 }
 type job struct {
+	promotion       *promotion
 	cachedOnly      bool
 	manifest        map[string]string
 	commit          string
@@ -227,6 +236,8 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	var o deployOptions
 	cmd := command("deploy [project]", "Build and activate Compose projects over SSH", "deploy --dry-run\n  glx deploy api --require-ci", nil)
 	cmd.Args = cobra.MaximumNArgs(1)
+	cmd.Flags().StringSliceVar(&o.targets, "targets", nil, "Comma-separated server names or @environment")
+	cmd.Flags().IntVar(&o.hostParallel, "parallel-hosts", 2, "Maximum simultaneous server deployments (1–16)")
 	for _, f := range []struct {
 		v         *bool
 		key, help string
@@ -260,7 +271,15 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 		if o.parallel < 1 || o.parallel > 16 {
 			return errors.New("--parallel must be 1–16")
 		}
-		return deploy(ctx, *file, strings.Join(args, ""), o, prompts(c))
+		if c.Flags().Changed("targets") {
+			return deployFleet(ctx, *file, strings.Join(args, ""), o, c)
+		}
+		if c.Flags().Changed("parallel-hosts") {
+			return errors.New("--parallel-hosts requires --targets")
+		}
+		d := prompts(c)
+		d.out = c.ErrOrStderr()
+		return deploy(ctx, *file, strings.Join(args, ""), o, d)
 	}
 	return cmd
 }
@@ -274,7 +293,16 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if e != nil {
 		return e
 	}
-	if o.replaceEnv && o.envFile == "" {
+	if o.promotion != nil && o.promotion.destination != fingerprint(c) {
+		return errors.New("promotion destination changed. Review the profile again")
+	}
+	if o.batch != nil && fingerprint(c) != fingerprint(o.batch.cfg) {
+		return errors.New("profile changed after preflight")
+	}
+	if o.promotion == nil && o.batch == nil && strings.EqualFold(c.Environment, "production") {
+		o.confirm = "DEPLOY " + c.Server.Host
+	}
+	if o.replaceEnv && o.envFile == "" && (len(order) != 1 || c.Projects[order[0]].EnvFile == "") {
 		return errors.New("--replace-env requires --env-file")
 	}
 	if o.envFile != "" {
@@ -285,7 +313,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return errors.New("expected project-root .env or .env.NAME")
 		}
 	}
-	if !o.dry && !o.offline && !o.jsonOut {
+	if !o.dry && !o.offline && !o.jsonOut && o.batch == nil {
 		if e = dialog.requirements(ctx, needsGit(targets), true); e != nil {
 			return e
 		}
@@ -300,11 +328,18 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	for _, name := range order {
 		j := &job{name: name, dir: targets[name], work: filepath.Join(temp, name), refs: map[string]string{}}
 		hash, manifest, e := ci.DeploymentSnapshot(ctx, j.dir, j.work)
-		j.manifest = manifest
-		j.cachedOnly = o.offline
 		if e != nil {
 			return e
 		}
+		j.manifest = manifest
+		j.promotion = o.promotion
+		if o.promotion != nil {
+			if hash != o.promotion.state.Active {
+				return errors.New("local project does not match the healthy source release. Check out the exact deployed inputs")
+			}
+			j.commit = o.promotion.state.Commit
+		}
+		j.cachedOnly = o.offline
 		j.spec, j.stack, e = c.deployment(j.work, name, owners)
 		if e != nil {
 			return fmt.Errorf("%s: %w", name, e)
@@ -347,6 +382,13 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	}
 	var taken map[string]string
 	for _, j := range jobs {
+		var skip map[string]bool
+		if o.batch != nil && o.dry {
+			skip = o.batch.skip
+		}
+		if e = checkRequires(ctx, file, c, j.name, skip); e != nil {
+			return e
+		}
 		deps, _ := c.order(j.name, true)
 		for _, dep := range deps {
 			if _, included := targets[dep]; !included {
@@ -364,8 +406,13 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		taken = st.Ports
 	}
 	for _, j := range jobs {
-		if o.envFile != "" {
-			if e = deployEnvironment(ctx, j, s, o); e != nil {
+		envOpts := o
+		if envOpts.envFile == "" {
+			envOpts.envFile = c.Projects[j.name].EnvFile
+		}
+		if envOpts.envFile != "" {
+			fmt.Fprintln(os.Stderr, "  runtime environment", envOpts.envFile)
+			if e = deployEnvironment(ctx, j, s, envOpts); e != nil {
 				return e
 			}
 		}
@@ -390,11 +437,27 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 				return errors.New("parallel replacement needs compatible routes, unchanged environment and adequate staging capacity")
 			}
 		}
+		if o.batch != nil {
+			token := fingerprint([]any{j.req.Source, j.req.Layout, j.state.Revision, j.patch})
+			if o.dry {
+				o.batch.planned[j.name] = token
+			} else if o.batch.planned[j.name] != token {
+				return errors.New("project, environment or server changed after preflight")
+			}
+		}
 		if e = j.plan(ctx, o); e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
 		}
-		fmt.Fprintf(os.Stderr, "%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, len(j.refs))
-		if o.dry && len(j.refs) > 0 {
+		changes := len(j.refs)
+		if j.promotion != nil {
+			for n, id := range j.req.Images {
+				if j.state.Images[n] != id {
+					changes++
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, changes)
+		if o.dry && changes > 0 {
 			j.transferEstimate(ctx)
 		}
 		a := (reviewProject{name: j.name, cfg: c, stack: j.stack}).estimate()
@@ -442,12 +505,24 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		}
 		return nil
 	}
+	if o.confirm != "" {
+		if e = confirmSnapshot(dialog, o.confirm); e != nil {
+			return e
+		}
+	}
 	var required int64
 	for _, j := range jobs {
 		if j.action == "no-op" {
 			continue
 		}
-		if e = j.prepare(ctx, s, o.resume); e != nil {
+		if o.buildLock != nil {
+			o.buildLock.Lock()
+		}
+		e = j.prepare(ctx, s, o.resume)
+		if o.buildLock != nil {
+			o.buildLock.Unlock()
+		}
+		if e != nil {
 			return fmt.Errorf("%s preparation failed before activation: %w", j.name, e)
 		}
 		for _, a := range j.uploads {
@@ -455,6 +530,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		}
 		if required > j.state.Free {
 			return errors.New("combined staging and extraction exceed available disk")
+		}
+	}
+	if o.promotion != nil && len(certs) > 0 {
+		if e = o.promotion.validate(ctx); e != nil {
+			return e
 		}
 	}
 	for _, cert := range certs {
@@ -471,7 +551,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if j.action == "no-op" {
 			return nil
 		}
-		return j.apply(ctx, s)
+		return j.apply(ctx, s, file, c)
 	})
 	if o.jsonOut {
 		if e = deployJSON(jobs, results); e != nil {
@@ -557,7 +637,26 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 	}
 	j.req.Expected = st.Revision
 	same := st.Active == j.req.Source && st.Healthy && len(j.patch) == 0 && st.Layout == j.req.Layout
+	if j.promotion != nil {
+		source := j.promotion.state
+		if st.Platform != source.Platform || len(source.Images) != len(j.stack.Services) {
+			return errors.New("source platform or services differ from destination")
+		}
+		for name := range j.stack.Services {
+			id := source.Images[name]
+			if !strings.HasPrefix(id, "sha256:") || !hashName.MatchString(strings.TrimPrefix(id, "sha256:")) {
+				return fmt.Errorf("missing verified source image for %s", name)
+			}
+			j.req.Images[name] = id
+			if st.Images[name] != id {
+				same = false
+			}
+		}
+	}
 	for name, v := range j.stack.Services {
+		if j.promotion != nil {
+			continue
+		}
 		ref := v.Image
 		_, build := j.spec.Builds[name]
 		if build {
@@ -593,6 +692,10 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 }
 
 func (j *job) transferEstimate(ctx context.Context) {
+	if j.promotion != nil {
+		fmt.Fprintf(os.Stderr, "  %d source images · transfer size pending destination inventory\n", len(j.req.Images))
+		return
+	}
 	var known int64
 	unknown := 0
 	seen := map[string]bool{}
@@ -664,7 +767,12 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 		if e != nil {
 			return e
 		}
-		a, e := cachedArchive(ctx, id, dir, resume)
+		var a artifact
+		if j.promotion != nil {
+			a, e = j.promotion.archive(ctx, id, dir)
+		} else {
+			a, e = cachedArchive(ctx, id, dir, resume)
+		}
 		if e != nil {
 			return e
 		}
@@ -714,13 +822,21 @@ func (p *uploadProgress) Write(b []byte) (int, error) {
 	}
 	return len(b), nil
 }
-func (j *job) apply(ctx context.Context, s connection) error {
+func (j *job) apply(ctx context.Context, s connection, file string, c config) error {
 	for _, a := range j.uploads {
 		if err := j.upload(ctx, s, a); err != nil {
 			return err
 		}
 	}
 	req := j.req
+	if err := checkRequires(ctx, file, c, j.name, nil); err != nil {
+		return err
+	}
+	if j.promotion != nil {
+		if err := j.promotion.validate(ctx); err != nil {
+			return err
+		}
+	}
 	req.EnvPatch = j.patch
 	req.Manifest = j.manifest
 	req.Commit = j.commit
