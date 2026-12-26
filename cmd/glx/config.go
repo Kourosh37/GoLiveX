@@ -37,7 +37,23 @@ type config struct {
 	}
 	Projects map[string]project
 }
-type project struct{ Path, Remote string }
+type project struct {
+	Path, Remote string
+	Domain       string      `yaml:"domain,omitempty"`
+	Routes       *[]endpoint `yaml:"routes,omitempty"`
+	Depends      []string    `yaml:"depends_on,omitempty"`
+	Shares       []share     `yaml:"shares,omitempty"`
+	Memory       int         `yaml:"memory_mib,omitempty"`
+	Disk         int         `yaml:"disk_mib,omitempty"`
+	CPU          float64     `yaml:"cpus,omitempty"`
+}
+type share struct {
+	Service, Consumer, Client, Alias, Credential string
+	Account                                      string `yaml:"account,omitempty"`
+	Database                                     string `yaml:"database,omitempty"`
+	Grant                                        string `yaml:"grant,omitempty"`
+	Revoke                                       string `yaml:"revoke,omitempty"`
+}
 
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
@@ -104,8 +120,12 @@ func (c config) validate() error {
 			return fmt.Errorf("projects.%s.remote: choose a unique /opt/<directory> other than /opt/caddy", name)
 		}
 		seen[p.Remote] = true
+		if err := c.validateProject(p); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 	}
-	return nil
+	_, err := c.order("", true)
+	return err
 }
 
 func load(file string) (config, error) {

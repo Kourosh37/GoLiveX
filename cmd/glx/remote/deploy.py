@@ -8,7 +8,7 @@ import secrets
 if __name__ != "__main__":
     from host import (CADDY, SITE, MARK, NETWORK, Path, container, fcntl, json,
                       os, platform, require, shutil, subprocess, sys, tempfile,
-                      time, trusted, write, stats)
+                      time, trusted, write, stats, cpu)
 
 
 class Failure(Exception):
@@ -35,11 +35,11 @@ def digest(text):
 
 
 @contextlib.contextmanager
-def lock(directory):
+def lock(directory, wait=False):
     fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Failure("Concurrent operation in " + str(directory))
         yield
@@ -171,6 +171,8 @@ def candidate(text, req):
             paths[r["Path"]] = f'{alias}:{r["Port"]}'
     lines = [BEGIN + json.dumps(owners, sort_keys=True)]
     for site, paths in sorted(sites.items()):
+        check(not re.search(r"(?im)^\s*(?:https?://)?" + re.escape(site) + r"(?=[,:\s{])", text),
+              "Unmanaged Caddy site already exists for " + site)
         lines.append(site + " {")
         for i, prefix in enumerate(sorted(paths, key=len, reverse=True)):
             matcher = ""
@@ -200,7 +202,7 @@ def routed(routes):
 
 def proxy_change(req):
     # Setup bind-mounts the single file. Preserve its inode on updates.
-    with lock(CADDY):
+    with lock(CADDY, wait=True):
         old = read(SITE)
         new = candidate(old, req)
         cid = container()
@@ -236,6 +238,21 @@ def inspect_project(root, req):
     check(not read(root/"images"/"pending.json"), "Pending release: review images/pending.json before retrying")
     check((not file.exists() and not active) or
           (active and digest(read(file)) == active["Compose"]), "Unmanaged or changed production Compose file")
+    if req.get("NetworkOwners"):
+        for network, owner in req["NetworkOwners"].items():
+            info = docker("network", "inspect", network, optional=True)
+            if info:
+                data = json.loads(info)[0]
+                check(data["Internal"] and (data.get("Labels") or {}).get("com.docker.compose.project")
+                      == "glx" + digest(owner)[:20], "Shared network ownership mismatch")
+            elif owner != str(root) and (req["Action"] == "activate" or owner not in req["Roots"]):
+                raise Failure("Deploy the shared service provider with --with-deps first")
+    if not active and req.get("Roots"):
+        name = "glx" + digest(str(root))[:20]
+        check(not docker("ps", "-aq", "--filter", "label=com.docker.compose.project=" + name),
+              "Unmanaged containers use the requested project identity")
+        check(not docker("network", "ls", "--filter", "name=^" + name + "_default$", "-q"),
+              "Unmanaged project network exists")
     healthy = bool(active) and stamp(env) == active["Env"]
     images = {}
     refs = req["Images"] if req["Action"] == "inventory" else active.get("Images", {})
@@ -258,8 +275,9 @@ def inspect_project(root, req):
                 routed(active.get("Routes"))
         except Failure:
             healthy = False
-    return dict(Platform="linux/" + arch, Revision=digest(raw + before),
+    return dict(Memory=stats()[1], Platform="linux/" + arch, Revision=digest(raw + before),
                 Active=active.get("Source",""), Healthy=healthy, Images=images,
+                Bindings=active.get("Bindings", {}), Layout=active.get("Layout", ""),
                 Free=min(shutil.disk_usage(root/"images").free, shutil.disk_usage(storage).free))
 
 
@@ -310,7 +328,7 @@ def activate(root, req):
         elif updated != original:
             write(env, original)
         raise
-    record = dict(Release=req["Release"], Source=req["Source"], Env=stamp(env),
+    record = dict(Layout=req.get("Layout", ""), Bindings=req.get("Bindings") or {}, Release=req["Release"], Source=req["Source"], Env=stamp(env),
                   Compose=digest(req["Compose"]), Images=req["Images"],
                   Checks=req["Checks"], Routes=req["Routes"], Migration="none")
     if old:
@@ -341,13 +359,143 @@ def activate(root, req):
     pending.unlink()
 
 
+def listeners():
+    ports = set()
+    for proto in ("tcp", "udp"):
+        for suffix in ("", "6"):
+            file = Path("/proc/net/" + proto + suffix)
+            if suffix and not file.exists():
+                continue
+            for line in file.read_text().splitlines()[1:]:
+                fields = line.split()
+                if proto == "udp" or fields[3] == "0A":
+                    ports.add(str(int(fields[1].split(":")[1], 16)) + "/" + proto)
+    return ports
+
+
+def inventory(roots, full=False):
+    ports = {key: "host" for key in listeners()}
+    projects = {}
+    reserved = {}
+    for folder in roots:
+        root = Path(folder)
+        trusted(root, directory=True)
+        trusted(root/"images", directory=True)
+        active = read(root/"images"/"active.json")
+        if active:
+            projects["glx" + digest(folder)[:20]] = folder
+            reserved.update(json.loads(active).get("Bindings") or {})
+    containers = []
+    ids = docker("ps", "-aq").split()
+    for start in range(0, len(ids), 64):
+        for item in json.loads(docker("inspect", *ids[start:start+64])):
+            labels = item["Config"].get("Labels") or {}
+            project = labels.get("com.docker.compose.project", "")
+            service = labels.get("com.docker.compose.service", "")
+            owner = projects.get(project, "")
+            if owner and labels.get("com.docker.compose.project.working_dir") != owner:
+                owner = ""
+            name = item["Name"].lstrip("/")
+            containers.append(dict(Name=name, Project=project, Service=service,
+                                   Owner=owner, Status=item["State"]["Status"]))
+            bindings = item["NetworkSettings"].get("Ports") or item["HostConfig"].get("PortBindings") or {}
+            for target, mappings in bindings.items():
+                for mapping in mappings or []:
+                    if not mapping.get("HostPort"):
+                        continue
+                    key = mapping["HostPort"] + "/" + target.split("/")[-1]
+                    identity = owner + ":" + service + ":" + target if owner else "external/" + name
+                    if ports.get(key) not in (None, "host", identity):
+                        identity = "multiple owners"
+                    ports[key] = identity
+    for identity, port in reserved.items():
+        ports.setdefault(port, identity)
+    result = dict(Ports=ports, Containers=containers, Bindings=reserved)
+    if full:
+        patterns = ("nginx", "apache2", "haproxy", "caddy", "traefik")
+        result["Proxies"] = sorted({name for name in patterns if any(
+            name in c["Name"].lower() for c in containers) or
+            subprocess.run(["systemctl", "is-active", "--quiet", name], capture_output=True,
+                           timeout=10).returncode == 0})
+        ram, available, swap, unused, disk, free = stats()
+        first, idle = cpu()
+        time.sleep(.3)
+        last, now = cpu()
+        storage = docker("info", "--format", "{{.DockerRootDir}}")
+        result.update(CPUs=os.cpu_count(), Busy=round(100*(1-(now-idle)/max(1,last-first)),1),
+                      RAM=ram, Memory=available, Swap=swap, SwapFree=unused, Disk=disk,
+                      Free=free, DockerFree=shutil.disk_usage(storage).free,
+                      Networks=docker("network", "ls", "--format", "{{.Name}}").splitlines(),
+                      Volumes=docker("volume", "ls", "--format", "{{.Name}}").splitlines(),
+                      Usage=docker("stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}} {{.MemUsage}}").splitlines(),
+                      DockerUsage=docker("system", "df", "--format", "{{.Type}} {{.Size}}").splitlines())
+    return result
+
+
+def dependency(root):
+    active = json.loads(read(root/"images"/"active.json") or "{}")
+    file = root/"docker-compose.yaml"
+    check(active and not read(root/"images"/"pending.json") and
+          digest(read(file)) == active["Compose"] and stamp(root/".env") == active["Env"],
+          "Dependency missing or changed; deploy with --with-deps")
+    verify(root, file, active["Images"], active["Checks"])
+    return {}
+
+
+def access(root, action, spec):
+    client = Path(spec["Consumer"])
+    trusted(client, directory=True)
+    check(root != client and client.is_dir(), "Prepare a separate consumer directory first")
+    with lock(root), lock(client):
+        dependency(root)
+        active = json.loads(read(root/"images"/"active.json"))
+        check(spec["Service"] in active["Images"], "Provider service is not deployed")
+        cid = compose(root, root/"docker-compose.yaml", "ps", "-q", spec["Service"])
+        check(cid and "\n" not in cid, "Expected one running provider")
+        password = b""
+        if action == "grant":
+            trusted(client/"images", directory=True)
+            check(not read(client/"images"/"pending.json"), "Review pending consumer release")
+            file = client/".env"
+            key = spec["Credential"]
+            old = read(file)
+            text = environment(old, dict(Required=[] if spec["Generate"] else [key],
+                                         Generate=[key] if spec["Generate"] else []), True)
+            if text != old:
+                write(file, text)
+            value = next(line.partition("=")[2] for line in text.splitlines() if line.startswith(key + "="))
+            check(re.fullmatch(r"[a-zA-Z0-9_./+@%=-]{1,4096}", value), "Expected a plain single-line credential")
+            password = (value + "\n").encode()
+        proc = subprocess.run(["docker", "exec", "-i", cid, spec["Hook"], spec["Account"], spec["Database"]],
+                              input=password, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        check(proc.returncode == 0, "Access hook failed; inspect provider permissions and account state privately")
+    return {}
+
+
 def dispatch(req, stream):
+    if req["Action"] in ("scan", "ports"):
+        if not shutil.which("docker"):
+            if req["Action"] == "ports":
+                raise Failure("Docker unavailable; run glx setup")
+            ram, available, swap, unused, disk, free = stats()
+            first, idle = cpu()
+            time.sleep(.3)
+            last, now = cpu()
+            return dict(NoDocker=True, CPUs=os.cpu_count(), Busy=round(100*(1-(now-idle)/max(1,last-first)),1),
+                        RAM=ram, Memory=available,
+                        Swap=swap, SwapFree=unused, Disk=disk, Free=free,
+                        Ports={key: "host" for key in listeners()})
+        return inventory(req["Roots"], req["Action"] == "scan")
     root = Path(req["Root"])
     trusted(root.parent, directory=True)
     for folder in (root, root/"images", root/"data"):
         trusted(folder, directory=True)
         check(folder.is_dir(), "Run glx setup first")
     action = req["Action"]
+    if action in ("grant", "revoke"):
+        return access(root, action, req["Access"])
+    if action == "dependency":
+        return dependency(root)
     if action == "readiness":
         state = inspect_project(root, req)
         file = root/".env"
@@ -376,7 +524,13 @@ def dispatch(req, stream):
             check(state["Free"] > req["Upload"]["Size"]*2 + req["Upload"]["Bytes"], "Insufficient Docker space")
             receive(root, req, stream)
         elif action == "activate":
-            activate(root, req)
+            guard = lock(root.parent, wait=True) if req.get("Bindings") else contextlib.nullcontext()
+            with guard:
+                if req.get("Bindings"):
+                    taken = inventory(req.get("Workspace") or [str(root)])["Ports"]
+                    for identity, port in req["Bindings"].items():
+                        check(taken.get(port) in (None, identity), "Port changed; replan " + port)
+                activate(root, req)
         else:
             raise Failure("Unknown operation")
         return {}

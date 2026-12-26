@@ -27,6 +27,8 @@ type deployment struct {
 	Routes, Checks     []endpoint
 }
 type runtimeService struct {
+	Memory      string            `yaml:"mem_limit,omitempty"`
+	CPUs        float64           `yaml:"cpus,omitempty"`
 	Networks    map[string]any    `yaml:"networks,omitempty"`
 	Image       string            `yaml:"image"`
 	Command     []string          `yaml:"command,omitempty"`
@@ -47,6 +49,7 @@ type production struct{ Services map[string]runtimeService }
 var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 var routePath = regexp.MustCompile("^/[a-zA-Z0-9_./-]*$")
 var imageRef = regexp.MustCompile("^[a-z0-9][a-zA-Z0-9._:/@-]*$")
+var memoryLimit = regexp.MustCompile(`^[1-9][0-9]{0,8}[kKmMgG]?[bB]?$`)
 var volumePath = regexp.MustCompile(`^\./data(/[A-Za-z0-9_.-]+)*:/[A-Za-z0-9_./-]+(:ro|:rw)?$`)
 
 func readSpec(dir, name string, dst any) error {
@@ -72,6 +75,9 @@ func readSpec(dir, name string, dst any) error {
 
 // Only read deployment inputs inside the captured source tree.
 func parseDeploy(dir, domain string, owners map[string]bool) (deployment, production, error) {
+	return parseProject(dir, domain, owners, project{})
+}
+func parseProject(dir, domain string, owners map[string]bool, proj project) (deployment, production, error) {
 	var spec struct {
 		Version int
 		Deploy  deployment
@@ -114,6 +120,18 @@ func parseDeploy(dir, domain string, owners map[string]bool) (deployment, produc
 		if s.Networks != nil || !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
 			return d, p, fmt.Errorf("%s: choose one build or literal image", name)
 		}
+		if s.CPUs < 0 || s.CPUs > 65536 || s.CPUs != s.CPUs || s.Memory != "" && !memoryLimit.MatchString(s.Memory) {
+			return d, p, fmt.Errorf("%s: invalid cpus or mem_limit", name)
+		}
+		for _, raw := range s.Ports {
+			b, e := parseBinding(raw)
+			if e != nil {
+				return d, p, e
+			}
+			if b.address == "0.0.0.0" && privateService(s.Image, b.target) {
+				return d, p, fmt.Errorf("%s: keep data services private; use 127.0.0.1 or a shared network", name)
+			}
+		}
 		for _, v := range s.Volumes {
 			if !volumePath.MatchString(v) || strings.Contains(v, "..") {
 				return d, p, errors.New("mounts must use ./data")
@@ -139,6 +157,15 @@ func parseDeploy(dir, domain string, owners map[string]bool) (deployment, produc
 	}
 	if m := d.Migrations; m != nil && (!has(m.Service) || strings.TrimSpace(m.Command) == "") {
 		return d, p, errors.New("invalid migration")
+	}
+	if proj.Routes != nil {
+		d.Routes = *proj.Routes
+	} else if proj.Domain != "" && len(d.Routes) == 0 {
+		r, e := defaultRoute(d, "", 0)
+		if e != nil {
+			return d, p, e
+		}
+		d.Routes = []endpoint{r}
 	}
 	for i, x := range append(append([]endpoint{}, d.Routes...), d.Checks...) {
 		if !has(x.Service) || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {

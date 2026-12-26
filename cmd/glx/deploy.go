@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,11 +29,16 @@ import (
 var deployScript string
 
 type deployOptions struct {
+	parallel                            int
+	withDeps                            bool
 	envFile                             string
 	replaceEnv                          bool
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	hostInventory
+	Layout                          string
+	Bindings                        map[string]string
 	CPUs                            int
 	Memory                          int64
 	Private                         bool
@@ -48,6 +54,12 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Access                                                *accessRequest
+	Workspace                                             []string
+	NetworkOwners                                         map[string]string
+	Roots                                                 []string
+	Layout                                                string
+	Bindings                                              map[string]string
 	EnvStamp                                              *string
 	EnvKeys                                               []string
 	EnvPatch                                              assignments
@@ -61,6 +73,7 @@ type rollout struct {
 	Offline, Force                                        bool
 }
 type job struct {
+	networks        map[string]any
 	patch           assignments
 	name, dir, work string
 	spec            deployment
@@ -140,11 +153,16 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	} {
 		cmd.Flags().BoolVar(f.v, f.key, false, f.help)
 	}
+	cmd.Flags().BoolVar(&o.withDeps, "with-deps", false, "Include dependencies of the selected project")
+	cmd.Flags().IntVar(&o.parallel, "parallel", 1, "Maximum concurrent independent activations (1-16)")
 	cmd.Flags().StringVar(&o.envFile, "env-file", "", "Merge runtime values from a project .env file during activation")
 	cmd.Flags().BoolVar(&o.replaceEnv, "replace-env", false, "Allow replacement of conflicting server values from --env-file")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "require-ci")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "dry-run")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if o.parallel < 1 || o.parallel > 16 {
+			return errors.New("--parallel must be 1–16")
+		}
 		return deploy(ctx, *file, strings.Join(args, ""), o, prompts(c))
 	}
 	return cmd
@@ -155,7 +173,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if e != nil {
 		return e
 	}
-	targets, e := ciTargets(file, project, true, true)
+	order, targets, e := c.selectedTargets(file, project, o.withDeps)
 	if e != nil {
 		return e
 	}
@@ -182,21 +200,24 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	defer os.RemoveAll(temp)
 	var jobs []*job
 	owners := map[string]bool{}
-	for _, name := range slices.Sorted(maps.Keys(targets)) {
+	for _, name := range order {
 		j := &job{name: name, dir: targets[name], work: filepath.Join(temp, name), refs: map[string]string{}}
 		hash, e := ci.Snapshot(ctx, j.dir, j.work)
 		if e != nil {
 			return e
 		}
-		j.spec, j.stack, e = parseDeploy(j.work, c.Proxy.Domain, owners)
+		j.spec, j.stack, e = c.deployment(j.work, name, owners)
 		if e != nil {
 			return fmt.Errorf("%s: %w", name, e)
 		}
-		if e = j.validateCompose(ctx); e != nil {
+		d := j.spec
+		j.req = rollout{Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline, Force: o.force, Images: map[string]string{}}
+		for _, n := range order {
+			j.req.Roots = append(j.req.Roots, c.Projects[n].Remote)
+		}
+		if e = j.topology(c); e != nil {
 			return fmt.Errorf("%s: %w", name, e)
 		}
-		d := j.spec
-		j.req = rollout{Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline, Force: o.force, Images: map[string]string{}}
 		jobs = append(jobs, j)
 	}
 	for _, j := range jobs {
@@ -218,6 +239,24 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if e = localDocker(ctx); e != nil {
 		return e
 	}
+	var taken map[string]string
+	for _, j := range jobs {
+		deps, _ := c.order(j.name, true)
+		for _, dep := range deps {
+			if _, included := targets[dep]; !included {
+				if _, e = s.call(ctx, "dependency", rollout{Root: c.Projects[dep].Remote}, nil); e != nil {
+					return fmt.Errorf("%s requires %s: %w", j.name, dep, e)
+				}
+			}
+		}
+	}
+	if hasPublishedPorts(jobs) {
+		st, err := s.call(ctx, "ports", rollout{Roots: makeRequest(c, "").Dirs}, nil)
+		if err != nil {
+			return err
+		}
+		taken = st.Ports
+	}
 	for _, j := range jobs {
 		if o.envFile != "" {
 			if e = deployEnvironment(ctx, j, s, o); e != nil {
@@ -228,10 +267,45 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
 		}
+	}
+	if e = allocatePorts(jobs, taken); e != nil {
+		return e
+	}
+	for _, j := range jobs {
+		if e = j.validateCompose(ctx); e != nil {
+			return fmt.Errorf("%s: %w", j.name, e)
+		}
+		if e = j.layout(); e != nil {
+			return e
+		}
 		if e = j.plan(ctx, o); e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
 		}
 		fmt.Printf("%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, len(j.refs))
+		if o.dry && len(j.refs) > 0 {
+			j.transferEstimate(ctx)
+		}
+		a := (reviewProject{name: j.name, cfg: c, stack: j.stack}).estimate()
+		fmt.Printf("  demand estimate · %.2f CPUs · %d MiB RAM · %d MiB disk · %s\n", a.CPUs, a.MemoryMiB, a.DiskMiB, a.Basis)
+		if int64(a.DiskMiB) > j.state.Free>>20 || j.state.Memory > 0 && int64(a.MemoryMiB) > j.state.Memory>>20 {
+			fmt.Println("  warning · estimate exceeds available resources")
+		}
+		fmt.Println("  dependencies", c.deps(j.name), "· private network · data", j.req.Root+"/data", "· existing secrets preserved unless replacement approved")
+		for _, name := range slices.Sorted(maps.Keys(j.stack.Services)) {
+			svc := j.stack.Services[name]
+			for _, port := range svc.Ports {
+				fmt.Println("  publish", name, port)
+			}
+			for _, mount := range svc.Volumes {
+				fmt.Println("  persistent", name, mount)
+			}
+		}
+		for _, route := range j.req.Routes {
+			fmt.Printf("  %s%s → %s:%d\n", route.Domain, route.Path, route.Service, route.Port)
+		}
+		for _, network := range slices.Sorted(maps.Keys(j.networks)) {
+			fmt.Println("  network", network)
+		}
 		if len(j.req.Routes) > 0 {
 			fmt.Println("  Caddy · automatic TLS may require public network access")
 		}
@@ -242,24 +316,37 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if o.dry {
 		return nil
 	}
+	var required int64
 	for _, j := range jobs {
 		if j.action == "no-op" {
 			continue
 		}
 		if e = j.prepare(ctx, s, temp); e != nil {
-			return fmt.Errorf("%s: %w", j.name, e)
+			return fmt.Errorf("%s preparation failed before activation: %w", j.name, e)
+		}
+		for _, a := range j.uploads {
+			required += a.Size*2 + a.Bytes
+		}
+		if required > j.state.Free {
+			return errors.New("combined staging and extraction exceed available disk")
 		}
 	}
-	for _, j := range jobs {
+	results, err := runJobs(ctx, c, jobs, o.parallel, func(j *job) error {
+		for _, dep := range c.deps(j.name) {
+			if _, err := s.call(ctx, "dependency", rollout{Root: c.Projects[dep].Remote}, nil); err != nil {
+				return fmt.Errorf("dependency %s: %w", dep, err)
+			}
+		}
 		if j.action == "no-op" {
-			continue
+			return nil
 		}
-		if e = j.apply(ctx, s, temp); e != nil {
-			return fmt.Errorf("%s: %w", j.name, e)
-		}
-		fmt.Println("✓", j.name, "verified", j.req.Release)
+		return j.apply(ctx, s, temp)
+	})
+	fmt.Println("Deployment summary")
+	for _, j := range jobs {
+		fmt.Println(" ", j.name, results[j.name])
 	}
-	return nil
+	return err
 }
 
 // Validate each project without reading a workstation .env or resolving image tags.
@@ -271,7 +358,11 @@ func (j *job) validateCompose(ctx context.Context) error {
 		}
 		services[name] = s
 	}
-	data, e := yaml.Marshal(production{Services: services})
+	doc := map[string]any{"services": services}
+	if len(j.networks) > 0 {
+		doc["networks"] = j.networks
+	}
+	data, e := yaml.Marshal(doc)
 	if e != nil {
 		return e
 	}
@@ -326,7 +417,7 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		return errors.New("unsupported host platform")
 	}
 	j.req.Expected = st.Revision
-	same := st.Active == j.req.Source && st.Healthy && len(j.patch) == 0
+	same := st.Active == j.req.Source && st.Healthy && len(j.patch) == 0 && st.Layout == j.req.Layout
 	for name, v := range j.stack.Services {
 		ref := v.Image
 		_, build := j.spec.Builds[name]
@@ -360,6 +451,31 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		return errors.New("offline: routed activation requires TLS network access")
 	}
 	return ctx.Err()
+}
+
+func (j *job) transferEstimate(ctx context.Context) {
+	var known int64
+	unknown := 0
+	seen := map[string]bool{}
+	for name := range j.refs {
+		id := j.req.Images[name]
+		if id == "" {
+			unknown++
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		size, e := dockerOutput(ctx, "image", "inspect", "--format", "{{.Size}}", id)
+		n, err := strconv.ParseInt(size, 10, 64)
+		if e != nil || err != nil {
+			unknown++
+			continue
+		}
+		known += n
+	}
+	fmt.Printf("  local image sizes · %d bytes uncompressed · %d unknown · remote reuse and compression pending\n", known, unknown)
 }
 
 func (j *job) prepare(ctx context.Context, s connection, temp string) error {
@@ -417,14 +533,8 @@ func (j *job) prepare(ctx context.Context, s connection, temp string) error {
 		j.uploads = append(j.uploads, a)
 	}
 	doc := map[string]any{"services": j.stack.Services}
-	if len(j.req.Routes) > 0 {
-		doc["networks"] = map[string]any{"edge": map[string]any{"external": true, "name": "glx-proxy"}}
-		for _, route := range j.req.Routes {
-			v := j.stack.Services[route.Service]
-			alias := fmt.Sprintf("glx-%.20x", sha256.Sum256([]byte(j.req.Root+"/"+route.Service)))
-			v.Networks = map[string]any{"default": nil, "edge": map[string]any{"aliases": []string{alias}}}
-			j.stack.Services[route.Service] = v
-		}
+	if len(j.networks) > 0 {
+		doc["networks"] = j.networks
 	}
 	data, e := yaml.Marshal(doc)
 	if e != nil {

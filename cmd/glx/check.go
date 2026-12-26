@@ -43,26 +43,83 @@ func checkCommand(ctx context.Context, file *string) *cobra.Command {
 	c.Flags().BoolVar(&remote, "remote", false, "Inspect the configured host and compare runtime keys via SSH")
 	c.Flags().BoolVar(&jsonOut, "json", false, "Print a value-free JSON report")
 	c.RunE = func(c *cobra.Command, args []string) error {
-		p, e := loadReview(ctx, *file, strings.Join(args, ""), c.Flags().Changed("config"))
-		if e != nil {
-			return e
+		names := []string{strings.Join(args, "")}
+		if len(args) == 0 {
+			if cfg, err := load(*file); err == nil {
+				names, _ = cfg.order("", true)
+				if len(names) > 1 && source != "" {
+					return errors.New("--env-file requires one project")
+				}
+			}
 		}
-		r := p.check(ctx, source, remote)
+		var reports []readiness
+		var jobs []*job
+		owners := map[string]bool{}
+		var taken map[string]string
+		var workspace config
+		for _, name := range names {
+			p, e := loadReview(ctx, *file, name, c.Flags().Changed("config"))
+			if e != nil {
+				return e
+			}
+			workspace = p.cfg
+			r := p.check(ctx, source, remote)
+			if p.specErr == nil {
+				for _, route := range p.spec.Routes {
+					key := route.Domain + route.Path
+					if owners[key] {
+						r.add("routing", "blocker", "Duplicate route "+key)
+					}
+					owners[key] = true
+				}
+				j := &job{name: p.name, spec: p.spec, stack: p.stack, req: rollout{Root: p.cfg.Projects[p.name].Remote, Routes: p.spec.Routes}}
+				if e = j.topology(p.cfg); e != nil {
+					r.add("routing", "blocker", e.Error())
+				}
+				jobs = append(jobs, j)
+			}
+			reports = append(reports, r)
+		}
+		if len(jobs) > 0 {
+			if remote && hasPublishedPorts(jobs) {
+				s, err := connect(workspace, *file)
+				if err == nil {
+					var st remoteState
+					st, err = s.call(ctx, "ports", rollout{Roots: makeRequest(workspace, "").Dirs}, nil)
+					taken = st.Ports
+					for _, j := range jobs {
+						j.state.Bindings = st.Bindings
+					}
+				}
+				if err != nil {
+					reports[0].add("routing", "blocker", "Cannot inspect host ports")
+				}
+			}
+			if err := allocatePorts(jobs, taken); err != nil {
+				reports[0].add("routing", "blocker", err.Error())
+			}
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		out := c.OutOrStdout()
 		if jsonOut {
-			if e = json.NewEncoder(out).Encode(r); e != nil {
+			var result any = reports
+			if len(reports) == 1 {
+				result = reports[0]
+			}
+			if e := json.NewEncoder(out).Encode(result); e != nil {
 				return e
 			}
 		} else {
-			fmt.Fprintf(out, "%s · %d production blockers\n", r.Project, r.Blockers)
-			for _, f := range r.Findings {
-				fmt.Fprintf(out, "  %-12s %-8s %s\n", f.Area, f.Severity, f.Message)
+			for _, r := range reports {
+				fmt.Fprintf(out, "%s · %d production blockers\n", r.Project, r.Blockers)
+				for _, f := range r.Findings {
+					fmt.Fprintf(out, "  %-12s %-8s %s\n", f.Area, f.Severity, f.Message)
+				}
 			}
 		}
-		if r.Blockers > 0 {
+		if slices.ContainsFunc(reports, func(r readiness) bool { return r.Blockers > 0 }) {
 			return errors.New("production readiness checks failed")
 		}
 		return nil

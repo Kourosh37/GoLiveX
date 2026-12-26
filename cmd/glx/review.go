@@ -60,7 +60,7 @@ func loadReview(ctx context.Context, file, name string, explicit bool) (reviewPr
 	if _, e = ci.Snapshot(ctx, p.dir, work); e != nil {
 		return p, e
 	}
-	p.spec, p.stack, p.specErr = parseDeploy(work, p.cfg.Proxy.Domain, map[string]bool{})
+	p.spec, p.stack, p.specErr = p.cfg.deployment(work, p.name, map[string]bool{})
 	return p, nil
 }
 

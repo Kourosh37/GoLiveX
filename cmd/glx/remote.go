@@ -190,6 +190,9 @@ func addRemoteCommands(root *cobra.Command, ctx context.Context, file *string) {
 			}
 			parent.AddCommand(command(item[0], item[1], example, func() error { return runRemote(ctx, *file, action, false, false) }))
 		}
+		if group.name == "server" {
+			parent.AddCommand(inventoryCommand(ctx, file, "scan"), inventoryCommand(ctx, file, "capacity"))
+		}
 		root.AddCommand(parent)
 	}
 }

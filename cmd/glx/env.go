@@ -83,7 +83,7 @@ func manageEnvFile(ctx context.Context, file, name, action string, force bool, s
 	if _, e = ci.Snapshot(ctx, dir, work); e != nil {
 		return e
 	}
-	d, _, e := parseDeploy(work, c.Proxy.Domain, map[string]bool{})
+	d, _, e := c.deployment(work, name, map[string]bool{})
 	if e != nil {
 		return e
 	}

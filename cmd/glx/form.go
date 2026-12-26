@@ -127,6 +127,9 @@ func initialize(ctx context.Context, file string) error {
 }
 
 func edit(ctx context.Context, file string) error {
+	return rewriteConfig(ctx, file, func(name string) error { return launchEditor(ctx, name) })
+}
+func rewriteConfig(ctx context.Context, file string, change func(string) error) error {
 	abs, err := filepath.Abs(file)
 	if err != nil {
 		return err
@@ -156,7 +159,7 @@ func edit(ctx context.Context, file string) error {
 	if e != nil {
 		return e
 	}
-	if err = launchEditor(ctx, name); err != nil {
+	if err = change(name); err != nil {
 		return err
 	}
 	if _, err = load(name); err != nil {
