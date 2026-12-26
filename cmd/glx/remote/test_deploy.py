@@ -36,6 +36,35 @@ class DeploymentTest(unittest.TestCase):
         self.addCleanup(p.stop)
         return p.start()
 
+    def test_adoption_revision_ignores_only_bridge_membership_changes(self):
+        bridges = {n: dict(Name=n, Driver="bridge", Id=n+"-id", Containers={"old": {}})
+                   for n in ("api", "files")}
+        self.req["ExternalNetworks"] = list(bridges)
+
+        def inspect(*args, **kwargs):
+            if args[:2] == ("network", "inspect"):
+                return json.dumps([bridges[args[2]]])
+            return str(self.root)
+
+        self.docker.side_effect = inspect
+        def revision():
+            return deploy.inspect_project(self.root, self.req)["Revision"]
+
+        initial = revision()
+        for bridge in bridges.values():
+            bridge["Containers"].clear()
+        self.assertEqual(initial, revision())
+        bridges["api"]["Id"] = "replacement"
+        self.assertNotEqual(initial, revision())
+        bridges["api"]["Id"] = "api-id"
+        (self.root/"docker-compose.yaml").write_text("services: {}")
+        (self.images/"active.json").write_text(json.dumps(dict(
+            Compose=deploy.digest("services: {}"), Env="changed", Release="another")))
+        self.assertNotEqual(initial, revision())
+        bridges["files"]["Driver"] = "host"
+        with self.assertRaisesRegex(deploy.Failure, "Docker bridge"):
+            revision()
+
     def test_profile_state(self):
         state = deploy.profile_state(self.root, dict(Action="profile-info"))
         self.assertEqual(state["Keys"], ["KEEP"])

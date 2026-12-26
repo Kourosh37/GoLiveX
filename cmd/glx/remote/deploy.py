@@ -408,10 +408,15 @@ def inspect_project(root, req):
     check(not read(root/"images"/"pending.json"), "Pending release: review images/pending.json before retrying")
     check((not file.exists() and not active) or
           (active and digest(read(file)) == active["Compose"]), "Unmanaged or changed production Compose file")
-    for network in req.get("ExternalNetworks") or []:
-        raw = docker("network", "inspect", network, optional=True)
-        check(raw and json.loads(raw)[0]["Name"] == network and json.loads(raw)[0]["Driver"] == "bridge",
+    # Stopping the legacy stack changes bridge membership during adoption.
+    # Pin bridge identities without replacing the active release revision.
+    revision = raw + before
+    for network in sorted(req.get("ExternalNetworks") or []):
+        info = docker("network", "inspect", network, optional=True)
+        bridge = json.loads(info)[0] if info else {}
+        check(bridge.get("Name") == network and bridge.get("Driver") == "bridge" and bridge.get("Id"),
               "Expected an existing Docker bridge: " + network)
+        revision += json.dumps([network, bridge["Id"]])
     if req.get("NetworkOwners"):
         for network, owner in req["NetworkOwners"].items():
             info = docker("network", "inspect", network, optional=True)
@@ -450,7 +455,7 @@ def inspect_project(root, req):
                 routed(active.get("Routes"))
         except Failure:
             healthy = False
-    return dict(MigrationID=active.get("MigrationID",""), Compatibility=active.get("Compatibility",""), Memory=stats()[1], Platform="linux/" + arch, Revision=digest(raw + before),
+    return dict(MigrationID=active.get("MigrationID",""), Compatibility=active.get("Compatibility",""), Memory=stats()[1], Platform="linux/" + arch, Revision=digest(revision),
                 Active=active.get("Source",""), Healthy=healthy, Images=images,
                 Bindings=active.get("Bindings", {}), Layout=active.get("Layout", ""),
                 Free=min(shutil.disk_usage(root/"images").free, shutil.disk_usage(storage).free))
