@@ -253,7 +253,7 @@ func addFleet(root *cobra.Command, ctx context.Context, file *string) {
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		explicit := cmd.Flags().Changed("server") || cmd.Flags().Changed("env")
 		all, _ := cmd.Flags().GetBool("all")
-		multi := cmd.Flags().Changed("targets") || all && (cmd == status || cmd == monitor || cmd.Parent() != nil && cmd.Parent().Name() == "observe")
+		multi := cmd.Flags().Changed("targets") || all && (cmd == status || cmd == monitor || cmd.Parent() != nil && (cmd.Parent().Name() == "observe" || cmd.Parent().Name() == "security"))
 		admin := cmd.Parent() == parent && slices.Contains([]string{"add", "edit", "list", "current", "use", "remove", "compare", "overview"}, cmd.Name()) || cmd.Name() == "promote"
 		if multi || admin {
 			if explicit {

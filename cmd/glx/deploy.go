@@ -50,6 +50,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	Findings                                  []securityFinding
 	Observations                              []json.RawMessage
 	Commit                                    string
 	BackupID, Filename, Checksum              string
@@ -86,6 +87,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Security                                                      *securityRequest        `json:",omitempty"`
 	Observation                                                   *observation            `json:",omitempty"`
 	Snapshot                                                      *snapshotRequest        `json:",omitempty"`
 	ProjectName                                                   string                  `json:",omitempty"`
@@ -151,6 +153,8 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	script := hostScript + "\n" + deployScript + "\n"
 	if action == "observe" {
 		script += observationScript
+	} else if action == "security" {
+		script += securityScript
 	} else {
 		script += operationsScript + "\n" + snapshotScript
 	}
@@ -301,6 +305,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	if e != nil {
 		return e
 	}
+	if c.Security.ProtectSecrets {
+		if issues := keyFindings(ctx, c, file); len(issues) > 0 {
+			return fmt.Errorf("%s: %s", issues[0].Target, issues[0].Advice)
+		}
+	}
 	if o.promotion != nil && o.promotion.destination != fingerprint(c) {
 		return errors.New("promotion destination changed. Review the profile again")
 	}
@@ -351,6 +360,9 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		j.spec, j.stack, e = c.deployment(j.work, name, owners)
 		if e != nil {
 			return fmt.Errorf("%s: %w", name, e)
+		}
+		if e = enforceSecurity(ctx, c.Security, name, j.dir, j.stack); e != nil {
+			return e
 		}
 		d := j.spec
 		j.req = rollout{ProjectName: name, Databases: d.Databases, Workspace: makeRequest(c, "").Dirs, Root: c.Projects[name].Remote, Domain: c.Proxy.Domain, Source: hash, Release: rand.Text(), Required: d.Required, Generate: d.Generate, Migration: d.Migrations, Routes: d.Routes, Checks: d.Checks, Offline: o.offline || o.serverOffline, Force: o.force, Images: map[string]string{}}

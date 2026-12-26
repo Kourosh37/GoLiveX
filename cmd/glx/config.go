@@ -22,8 +22,9 @@ type setupOptions struct {
 }
 
 type config struct {
-	Monitoring  monitorPolicy `yaml:"monitoring,omitempty"`
-	Environment string        `yaml:"environment,omitempty"`
+	Security    securityPolicy `yaml:"security,omitempty"`
+	Monitoring  monitorPolicy  `yaml:"monitoring,omitempty"`
+	Environment string         `yaml:"environment,omitempty"`
 	Version     int
 	Name        string
 	Server      struct {

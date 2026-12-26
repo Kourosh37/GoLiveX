@@ -43,6 +43,11 @@ type deployment struct {
 	Routes, Checks     []endpoint
 }
 type runtimeService struct {
+	User        string            `yaml:"user,omitempty"`
+	ReadOnly    bool              `yaml:"read_only,omitempty"`
+	CapDrop     []string          `yaml:"cap_drop,omitempty"`
+	SecurityOpt []string          `yaml:"security_opt,omitempty"`
+	Pids        int               `yaml:"pids_limit,omitempty"`
 	Memory      string            `yaml:"mem_limit,omitempty"`
 	CPUs        float64           `yaml:"cpus,omitempty"`
 	Networks    map[string]any    `yaml:"networks,omitempty"`
@@ -133,6 +138,9 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 		d.Builds[name] = b
 	}
 	for name, s := range p.Services {
+		if err := validateIsolation(s); err != nil {
+			return d, p, fmt.Errorf("%s: %w", name, err)
+		}
 		_, build := d.Builds[name]
 		if s.Networks != nil || !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
 			return d, p, fmt.Errorf("%s: choose one build or literal image", name)

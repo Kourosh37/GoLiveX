@@ -24,6 +24,24 @@ import (
 //go:embed remote/host.py
 var hostScript string
 
+func identityPath(c config, file string) (string, error) {
+	key := c.Server.Identity
+	if key == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(key, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, key[2:]), nil
+	}
+	if !filepath.IsAbs(key) {
+		key = filepath.Join(filepath.Dir(file), key)
+	}
+	return key, nil
+}
+
 func sshArgs(c config, file string, interactive bool) ([]string, error) {
 	args := []string{"-F", "none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-p", strconv.Itoa(c.Server.Port), "-l", c.Server.User}
 	if interactive {
@@ -31,16 +49,11 @@ func sshArgs(c config, file string, interactive bool) ([]string, error) {
 	} else {
 		args = append(args, "-T", "-o", "BatchMode=yes")
 	}
-	if key := c.Server.Identity; key != "" {
-		if strings.HasPrefix(key, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-			key = filepath.Join(home, key[2:])
-		} else if !filepath.IsAbs(key) {
-			key = filepath.Join(filepath.Dir(file), key)
-		}
+	key, err := identityPath(c, file)
+	if err != nil {
+		return nil, err
+	}
+	if key != "" {
 		info, err := os.Stat(key)
 		if err != nil {
 			return nil, err
