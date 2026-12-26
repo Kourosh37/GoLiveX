@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The v0.6.0 development build adds [read-only project analysis](analyze.md). The v0.7.0 development build implements [Docker generation and verification](dockerize.md). Continue with [environment import](project-preparation.md) for v0.8.0.
+The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The v0.6.0 development build adds [read-only project analysis](analyze.md). The v0.7.0 development build implements [Docker generation and verification](dockerize.md). The v0.8.0 development build adds [environment import and production readiness](environment.md). Continue with [multiple projects on one host](project-preparation.md) for v0.9.0.
 
 The WhiteLand comparison, schema and initial engine are complete. Local checks covered the Go race suite, vet, Python tests, Docker integration, offline CI and six cross-builds. A temporary two-project fixture used real Docker with simulated SSH. Updating only the frontend preserved the backend environment, Compose file and active release. Caddy accepted a generated configuration.
 

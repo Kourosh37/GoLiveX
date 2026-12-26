@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.7.0 development build implements [glx analyze](analyze.md) and [glx dockerize](dockerize.md). Commands for v0.8.0 and v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.8.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). Commands for v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -28,13 +28,7 @@ Regression checks include safe previews, no-op regeneration, manual edit protect
 
 ## v0.8.0 — Environment import and readiness
 
-Resume here after v0.7.0. Review the generated .env.example, the analyzer's variable classifications and the existing [environment commands](deployment.md#environment-and-deployment). Keep secret values out of the structured analysis report.
-
-Extend the existing env commands with reviewed import from files such as .env.local and .env.production. Proposed entry points include `glx env import --from .env.production`, `glx env diff` and `glx deploy --env-file .env.production`. Make source selection explicit when several files exist.
-
-Keep the development file intact. Separate public build variables, private build inputs and runtime secrets. Propose changes to loopback addresses, public URLs and debug flags with reasons. Preserve external endpoints and existing server secrets unless the user approves replacement. Generate only declared missing secrets.
-
-`glx check` should summarize production blockers across application startup, Docker, environment, migrations, storage, permissions, routing and host capacity. `glx fix` should preview each safe change before applying it.
+See [Production environments and readiness](environment.md) for import, diff, check, fix and file-based deployments. The shared planner in `cmd/glx/env_plan.go` separates runtime values from detected build inputs. Keep values out of reports, command arguments, release journals and CI snapshots. Exercise both the simulated SSH transport in `cmd/glx/review_test.go` and the remote helper tests when changing the protocol.
 
 ## v0.9.0 — Multiple projects on one host
 
