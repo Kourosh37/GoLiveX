@@ -1115,6 +1115,21 @@ def dispatch(req, stream):
         return cache_operation(req)
     if req["Action"].startswith("cert-"):
         return certificates(req)
+    if req["Action"] == "dashboard":
+        ram, available, _, _, disk, free = stats()
+        first, idle = cpu()
+        time.sleep(.3)
+        last, now = cpu()
+        report = []
+        for folder in req["Roots"]:
+            root = Path(folder)
+            trusted(root, directory=True)
+            trusted(root/"images", directory=True)
+            active = json.loads(read(root/"images"/"active.json") or "{}")
+            state = "pending" if read(root/"images"/"pending.json") else active.get("Status", "undeployed")
+            report.append(f'{folder}  ·  {state}  ·  {active.get("Release", "—")}')
+        return dict(CPUs=os.cpu_count(), Busy=round(100*(1-(now-idle)/max(1,last-first)),1),
+                    RAM=ram, Memory=available, Disk=disk, Free=free, Report=report)
     if req["Action"] in ("scan", "ports"):
         if not shutil.which("docker"):
             if req["Action"] == "ports":
