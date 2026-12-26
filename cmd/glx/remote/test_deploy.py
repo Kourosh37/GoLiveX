@@ -1,0 +1,118 @@
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import deploy
+
+
+class DeploymentTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.images = self.root/"images"
+        self.images.mkdir()
+        (self.root/"data").mkdir()
+        self.env = self.root/".env"
+        self.env.write_text("KEEP=private-value\n")
+        self.req = dict(Root=str(self.root), Domain="example.org", Required=["KEEP"],
+                        Generate=["TOKEN"], Routes=[], Checks=[], Images={"app":"sha256:abc"},
+                        Release="next", Migration=None, Compose="services: {}", Source="hash",
+                        Force=False, Offline=False, Action="inspect")
+        self.mock("trusted")
+        self.mock("write", side_effect=lambda path, text: path.write_text(text))
+        self.docker = self.mock("docker", return_value=str(self.root))
+        self.compose = self.mock("compose")
+        self.verify = self.mock("verify")
+
+    def mock(self, name, **kwargs):
+        p = patch.object(deploy, name, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def test_plan_and_race(self):
+        before = list(self.root.rglob("*"))
+        state = deploy.dispatch(self.req, None)
+        self.assertEqual(list(self.root.rglob("*")), before)
+        self.assertNotIn("private-value", str(state))
+        self.assertFalse(state["Active"])
+        self.req.update(Action="activate", Expected="stale")
+        with self.assertRaisesRegex(deploy.Failure, "changed"):
+            deploy.dispatch(self.req, None)
+        with deploy.lock(self.root), self.assertRaisesRegex(deploy.Failure, "Concurrent"):
+            deploy.dispatch(self.req, None)
+        self.compose.assert_not_called()
+
+    def test_protected_env(self):
+        self.req.update(Action="push", Env="KEEP=replacement")
+        with self.assertRaisesRegex(deploy.Failure, "force"):
+            deploy.dispatch(self.req, None)
+        self.req.update(Force=True, Env="TOKEN=secret")
+        with self.assertRaisesRegex(deploy.Failure, "KEEP"):
+            deploy.dispatch(self.req, None)
+        self.assertEqual(self.env.read_text(), "KEEP=private-value\n")
+
+    def test_interrupted_corrupt_and_oversized(self):
+        art = dict(Size=10, Bytes=3, Sum=hashlib.sha256(b"abc").hexdigest())
+        self.req.update(Upload=art)
+        for data in (b"ab", b"xyz"):
+            with self.assertRaises(deploy.Failure):
+                deploy.receive(self.root, self.req, io.BytesIO(data))
+        art["Size"] = 1 << 60
+        with self.assertRaisesRegex(deploy.Failure, "disk"):
+            deploy.receive(self.root, self.req, io.BytesIO(b"abc"))
+        self.docker.assert_not_called()
+        self.assertFalse(list(self.images.iterdir()))
+
+    def test_activation_and_health_failure(self):
+        deploy.activate(self.root, self.req)
+        original = self.env.read_text()
+        self.assertTrue(original.startswith("KEEP=private-value\nTOKEN="))
+        active = self.images/"active.json"
+        self.assertNotIn("private-value", active.read_text())
+        self.req.update(Release="bad", Compose="changed")
+        self.verify.side_effect = deploy.Failure("unhealthy")
+        with self.assertRaisesRegex(deploy.Failure, "unhealthy"):
+            deploy.activate(self.root, self.req)
+        self.assertEqual(self.env.read_text(), original)
+        self.assertEqual(json.loads(active.read_text())["Release"], "next")
+        self.assertEqual((self.images/"bad"/"previous.yaml").read_text(), "services: {}")
+        self.assertTrue((self.images/"pending.json").exists())
+
+    def test_migration_failure_blocks_retry(self):
+        self.req["Migration"] = dict(Service="app", Command="fixture")
+        self.compose.side_effect = [None, deploy.Failure("failed")]
+        with self.assertRaises(deploy.Failure):
+            deploy.activate(self.root, self.req)
+        pending = json.loads((self.images/"pending.json").read_text())
+        self.assertIn("failed", pending["Migration"])
+        self.assertFalse((self.root/"docker-compose.yaml").exists())
+        with self.assertRaisesRegex(deploy.Failure, "Pending"):
+            deploy.inspect_project(self.root, self.req)
+
+    def test_shared_routes_and_restore(self):
+        self.req["Routes"] = [dict(Domain="example.org", Service="app", Path="/", Port=80)]
+        custom = "other.org {\n    respond 204\n}\n"
+        first = deploy.candidate(custom, self.req)
+        self.req.update(Root="/opt/other")
+        with self.assertRaises(deploy.Failure):
+            deploy.candidate(first, self.req)
+        self.req["Routes"][0]["Path"] = "/api"
+        merged = deploy.candidate(first, self.req)
+        self.assertIn(custom, merged)
+        self.assertEqual(merged.count("reverse_proxy"), 2)
+        self.assertIn("path /api /api/*", merged)
+        self.assertEqual(deploy.candidate(merged, self.req), merged)
+        site = self.root/"Caddyfile"
+        site.write_text(first)
+        self.mock("SITE", new=site)
+        self.mock("CADDY", new=self.root)
+        self.mock("container", return_value="cid")
+        self.docker.side_effect = [None, deploy.Failure("reload"), None, None]
+        with self.assertRaisesRegex(deploy.Failure, "reload"):
+            deploy.proxy_change(self.req)
+        self.assertEqual(site.read_text(), first)

@@ -156,26 +156,7 @@ func edit(ctx context.Context, file string) error {
 	if e != nil {
 		return e
 	}
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-	if editor == "" {
-		editor = "vi"
-		if runtime.GOOS == "windows" {
-			editor = "notepad.exe"
-		}
-	}
-	args := []string{editor}
-	if _, err := exec.LookPath(editor); err != nil {
-		args = strings.Fields(editor)
-	}
-	if len(args) == 0 {
-		return errors.New("set EDITOR to an executable")
-	}
-	cmd := exec.CommandContext(ctx, args[0], append(args[1:], name)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err = cmd.Run(); err != nil {
+	if err = launchEditor(ctx, name); err != nil {
 		return err
 	}
 	if _, err = load(name); err != nil {
@@ -195,4 +176,30 @@ func edit(ctx context.Context, file string) error {
 		return ctx.Err()
 	}
 	return os.Rename(name, abs)
+}
+
+func launchEditor(ctx context.Context, name string) error {
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+		if runtime.GOOS == "windows" {
+			editor = "notepad.exe"
+		}
+	}
+	args := []string{editor}
+	if _, err := exec.LookPath(editor); err != nil {
+		args = strings.Fields(editor)
+	}
+	if len(args) == 0 {
+		return errors.New("set EDITOR to an executable")
+	}
+	cmd := exec.CommandContext(ctx, args[0], append(args[1:], name)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return nil
 }

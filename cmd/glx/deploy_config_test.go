@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +42,48 @@ func TestDeploySpec(t *testing.T) {
 	}
 	if planAction(false, false, false) != "install" || planAction(true, true, false) != "no-op" || planAction(true, true, true) != "update" || planAction(true, false, false) != "update" {
 		t.Fatal("plan")
+	}
+}
+
+func TestDeployFlags(t *testing.T) {
+	for _, args := range [][]string{{"--local-ci", "--require-ci"}, {"--local-ci", "--dry-run"}} {
+		cmd := root(t.Context())
+		cmd.SetArgs(append([]string{"deploy"}, args...))
+		if e := cmd.Execute(); e == nil || !strings.Contains(e.Error(), "group") {
+			t.Fatalf("expected conflicting flags, got %v", e)
+		}
+	}
+}
+func TestLocalEnvironment(t *testing.T) {
+	cfg := fixture(t, example)
+	dir := filepath.Dir(cfg)
+	for name, text := range map[string]string{
+		"glx-deploy.yaml": "version: 1\ndeploy: {compose: compose.yaml, generate: [TOKEN]}",
+		"compose.yaml":    "services: {app: {image: nginx}}",
+	} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	run := func(action string) error { return manageEnv(t.Context(), cfg, "api", action, false) }
+	if e := run("init"); e != nil {
+		t.Fatal(e)
+	}
+	if run("init") == nil {
+		t.Fatal("overwrote env")
+	}
+	if e := run("validate"); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(dir, ".env")
+	info, e := os.Stat(path)
+	if e != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatal(info, e)
+	}
+	if e = os.WriteFile(path, []byte("TOKEN=private-value\nTOKEN=x"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = run("validate"); e == nil || strings.Contains(e.Error(), "private-value") {
+		t.Fatal("accepted duplicate or revealed value")
 	}
 }

@@ -36,6 +36,17 @@ func TestDockerLifecycle(t *testing.T) {
 	if e != nil || len(history) != 1 || history[0].Status != "passed" || !history[0].Full {
 		t.Fatal(history, e)
 	}
+	work := t.TempDir()
+	hash, err := Snapshot(t.Context(), dir, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = RequireFull(t.Context(), dir, work, hash, true); err != nil {
+		t.Fatal(err)
+	}
+	if RequireFull(t.Context(), dir, work, hash, false) == nil || RequireFull(t.Context(), dir, work, "stale", true) == nil {
+		t.Fatal("mismatched mode or stale source accepted")
+	}
 	b, e := os.ReadFile(filepath.Join(s.path("logs"), history[0].ID+".log"))
 	if e != nil || strings.Contains(string(b), "password=example") {
 		t.Fatal(string(b), e)

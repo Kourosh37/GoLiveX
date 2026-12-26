@@ -18,14 +18,16 @@ type endpoint struct {
 	Service, Path, Domain string
 	Port                  int
 }
+type migration struct{ Service, Command string }
 type deployment struct {
 	Compose            string
 	Builds             map[string]buildSpec
 	Required, Generate []string
-	Migrations         *struct{ Service, Command string }
+	Migrations         *migration
 	Routes, Checks     []endpoint
 }
 type runtimeService struct {
+	Networks    map[string]any    `yaml:"networks,omitempty"`
 	Image       string            `yaml:"image"`
 	Command     []string          `yaml:"command,omitempty"`
 	Restart     string            `yaml:"restart,omitempty"`
@@ -109,7 +111,7 @@ func parseDeploy(dir, domain string, owners map[string]bool) (deployment, produc
 	}
 	for name, s := range p.Services {
 		_, build := d.Builds[name]
-		if !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
+		if s.Networks != nil || !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
 			return d, p, fmt.Errorf("%s: choose one build or literal image", name)
 		}
 		for _, v := range s.Volumes {
