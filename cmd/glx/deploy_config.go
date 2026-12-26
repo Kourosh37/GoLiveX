@@ -1,0 +1,173 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+type buildSpec struct{ Context, Dockerfile, Target string }
+type endpoint struct {
+	Service, Path, Domain string
+	Port                  int
+}
+type deployment struct {
+	Compose            string
+	Builds             map[string]buildSpec
+	Required, Generate []string
+	Migrations         *struct{ Service, Command string }
+	Routes, Checks     []endpoint
+}
+type runtimeService struct {
+	Image       string            `yaml:"image"`
+	Command     []string          `yaml:"command,omitempty"`
+	Restart     string            `yaml:"restart,omitempty"`
+	Ports       []string          `yaml:"ports,omitempty"`
+	Volumes     []string          `yaml:"volumes,omitempty"`
+	Environment map[string]string `yaml:"environment,omitempty"`
+	EnvFile     []string          `yaml:"env_file,omitempty"`
+	Depends     []string          `yaml:"depends_on,omitempty"`
+	Health      *struct {
+		Test              []string
+		Interval, Timeout string `yaml:",omitempty"`
+		Retries           int    `yaml:",omitempty"`
+	} `yaml:"healthcheck,omitempty"`
+}
+type production struct{ Services map[string]runtimeService }
+
+var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
+var routePath = regexp.MustCompile("^/[a-zA-Z0-9_./-]*$")
+var imageRef = regexp.MustCompile("^[a-z0-9][a-zA-Z0-9._:/@-]*$")
+var volumePath = regexp.MustCompile(`^\./data(/[A-Za-z0-9_.-]+)*:/[A-Za-z0-9_./-]+(:ro|:rw)?$`)
+
+func readSpec(dir, name string, dst any) error {
+	if !filepath.IsLocal(name) || strings.ContainsAny(name, "\\:") || path.Clean(name) != name {
+		return fmt.Errorf("unsafe deployment input %q", name)
+	}
+	f, e := os.Open(filepath.Join(dir, name))
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return fmt.Errorf("invalid file %s", name)
+	}
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("%s: expected one valid document with supported fields", name)
+	}
+	return nil
+}
+
+// Only read deployment inputs inside the captured source tree.
+func parseDeploy(dir, domain string, owners map[string]bool) (deployment, production, error) {
+	var spec struct {
+		Version int
+		Deploy  deployment
+	}
+	var p production
+	if e := readSpec(dir, "glx-deploy.yaml", &spec); e != nil {
+		return deployment{}, p, e
+	}
+	d := spec.Deploy
+	if spec.Version != 1 {
+		return d, p, errors.New("glx-deploy.yaml requires version 1")
+	}
+	if e := readSpec(dir, d.Compose, &p); e != nil {
+		return d, p, e
+	}
+	has := func(s string) bool { _, ok := p.Services[s]; return ok }
+	if len(p.Services) == 0 {
+		return d, p, errors.New("missing production services")
+	}
+	for name, b := range d.Builds {
+		if b.Context == "" {
+			b.Context = "."
+		}
+		if b.Dockerfile == "" {
+			b.Dockerfile = "Dockerfile"
+		}
+		for _, v := range []string{b.Context, b.Dockerfile} {
+			if !filepath.IsLocal(v) || path.Clean(v) != v || strings.ContainsAny(v, "\\:") {
+				return d, p, errors.New("unsafe build path")
+			}
+		}
+		info, e := os.Stat(filepath.Join(dir, b.Context, b.Dockerfile))
+		if !has(name) || e != nil || !info.Mode().IsRegular() || b.Target != "" && !label.MatchString(b.Target) {
+			return d, p, fmt.Errorf("invalid build or missing snapshot Dockerfile for %s", name)
+		}
+		d.Builds[name] = b
+	}
+	for name, s := range p.Services {
+		_, build := d.Builds[name]
+		if !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
+			return d, p, fmt.Errorf("%s: choose one build or literal image", name)
+		}
+		for _, v := range s.Volumes {
+			if !volumePath.MatchString(v) || strings.Contains(v, "..") {
+				return d, p, errors.New("mounts must use ./data")
+			}
+		}
+		for _, v := range s.EnvFile {
+			if v != ".env" {
+				return d, p, errors.New("only .env is supported")
+			}
+		}
+		for _, v := range s.Depends {
+			if !has(v) || v == name {
+				return d, p, errors.New("invalid depends_on")
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, k := range append(append([]string{}, d.Required...), d.Generate...) {
+		if !envName.MatchString(k) || seen[k] {
+			return d, p, errors.New("invalid or duplicate environment key")
+		}
+		seen[k] = true
+	}
+	if m := d.Migrations; m != nil && (!has(m.Service) || strings.TrimSpace(m.Command) == "") {
+		return d, p, errors.New("invalid migration")
+	}
+	for i, x := range append(append([]endpoint{}, d.Routes...), d.Checks...) {
+		if !has(x.Service) || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {
+			return d, p, errors.New("invalid HTTP endpoint")
+		}
+		if i >= len(d.Routes) {
+			if x.Domain != "" {
+				return d, p, errors.New("checks use internal addresses")
+			}
+			continue
+		}
+		if x.Domain == "" {
+			x.Domain = domain
+		}
+		x.Domain = strings.ToLower(x.Domain)
+		key := x.Domain + x.Path
+		if domain == "" || !hostname(x.Domain) || !strings.Contains(x.Domain, ".") || owners[key] {
+			return d, p, fmt.Errorf("invalid or conflicting route %s", key)
+		}
+		owners[key] = true
+		d.Routes[i] = x
+	}
+	return d, p, nil
+}
+
+func planAction(active, same, force bool) string {
+	if !active {
+		return "install"
+	}
+	if same && !force {
+		return "no-op"
+	}
+	return "update"
+}
