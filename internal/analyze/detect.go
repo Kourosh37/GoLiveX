@@ -118,6 +118,9 @@ func (d *detector) runtime(name, v, file string) {
 	v = strings.TrimSpace(v)
 	if versionPattern.MatchString(v) {
 		d.fact("runtime", name+" "+v, file)
+		if name == "Node.js" {
+			d.nodePin(v, file)
+		}
 	}
 }
 
@@ -132,7 +135,9 @@ func (d *detector) dependency(token, file string) {
 		kind  string
 		table map[string]string
 	}{
-		{"framework", frameworks}, {"tool", tools}, {"external service", services}, {"worker", workers}, {"schedule", schedulers}, {"migration tooling", migrations},
+		{"framework", frameworks}, {"tool", tools}, {"external service", services},
+		{"worker", workers},
+		{"schedule", schedulers}, {"migration tooling", migrations},
 	} {
 		if label := rule.table[token]; label != "" {
 			d.fact(rule.kind, label, file)
@@ -201,13 +206,21 @@ func (d *detector) node(file, body string) {
 		}
 	}
 	for _, item := range []struct{ kind, names string }{
-		{"build", "build build:prod build:production generate"}, {"start", "start:prod start:production start serve"}, {"development", "dev start:dev preview"}, {"migration", "migrate db:migrate migration:run migrate:deploy prisma:migrate"}, {"worker", "worker start:worker queue"}, {"schedule", "cron schedule"}, {"test", "test lint typecheck"},
+		{"build", "build build:prod build:production generate"},
+		{"start", "start:prod start:production start serve"},
+		{"development", "dev start:dev preview"},
+		{"migration", "migrate db:migrate migration:run migrate:deploy prisma:migrate"},
+		{"worker", "worker start:worker queue"},
+		{"schedule", "cron schedule"},
+		{"test", "test lint typecheck"},
 	} {
 		for _, name := range strings.Fields(item.names) {
 			if script := p.Scripts[name]; script != "" {
 				d.fact("script", name, file)
 				d.fact(item.kind, tool+" run "+name, file)
-				d.network(file, script)
+				if item.kind == "start" || item.kind == "development" {
+					d.network(file, script)
+				}
 				if item.kind == "start" && (strings.Contains(script, " --watch") || strings.Contains(script, " dev") || strings.Contains(script, "nodemon")) {
 					d.issue("warning", "dev-start", file, "Review development flags in the start script.")
 				}
@@ -246,6 +259,18 @@ func (d *detector) manifestBody(file, body string) {
 		d.manager = "pnpm"
 		d.fact("package manager", "pnpm", file)
 		return
+	}
+	if n == "deno.json" {
+		var spec struct{ Tasks map[string]any }
+		if json.Unmarshal([]byte(body), &spec) != nil {
+			d.invalid(file)
+			return
+		}
+		for _, name := range []string{"build", "start", "test", "dev"} {
+			if _, ok := spec.Tasks[name]; ok {
+				d.fact(name, "deno task "+name, file)
+			}
+		}
 	}
 	if n == "package.json" {
 		d.node(file, body)

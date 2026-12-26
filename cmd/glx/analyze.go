@@ -15,7 +15,7 @@ func analyzeCommand(ctx context.Context) *cobra.Command {
 	var recursive, verbose, asJSON bool
 	cmd := command("analyze [directory]", "Inspect local projects and explain deployment gaps offline", "analyze\n  glx analyze ./backend --verbose\n  glx analyze --recursive --json", nil)
 	cmd.Args = cobra.MaximumNArgs(1)
-	cmd.Flags().BoolVar(&recursive, "recursive", false, "Also split nested static sites and container directories")
+	cmd.Flags().BoolVar(&recursive, "recursive", false, "Also split nested entrypoints, static sites and container directories")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show individual facts, confidence and source files")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the full versioned report as JSON")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
@@ -39,7 +39,7 @@ func analyzeCommand(ctx context.Context) *cobra.Command {
 }
 func printAnalysis(w io.Writer, r analyze.Report, verbose bool) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "GoLiveX · Project analysis · %d projects · %d files read\n", len(r.Projects), r.Files)
+	fmt.Fprintf(&b, "GoLiveX · Project analysis · Projects %d · Files read %d\n", len(r.Projects), r.Files)
 	if r.Skipped > 0 {
 		fmt.Fprintf(&b, "  %d files or entries skipped\n", r.Skipped)
 	}
@@ -47,7 +47,7 @@ func printAnalysis(w io.Writer, r analyze.Report, verbose bool) error {
 		b.WriteString("  Partial scan · check file sizes, permissions or scan a smaller directory\n")
 	}
 	for _, p := range r.Projects {
-		fmt.Fprintf(&b, "\n%s\n", p.Root)
+		fmt.Fprintf(&b, "\nProject · %s\n", p.Root)
 		counts := map[string]int{}
 		groups := map[string][]string{}
 		var order []string
@@ -64,7 +64,7 @@ func printAnalysis(w io.Writer, r analyze.Report, verbose bool) error {
 		for _, kind := range order {
 			values := groups[kind]
 			switch kind {
-			case "reference", "environment key", "dependency", "generated key":
+			case "reference", "environment key", "dependency", "generated key", "multiple definitions", "workspace key", "possible default":
 				fmt.Fprintf(&b, "  %-19s %d\n", kind, len(values))
 			default:
 				extra := ""

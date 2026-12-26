@@ -25,6 +25,12 @@ func (d *detector) docker(file, body string) {
 		switch strings.ToUpper(fields[0]) {
 		case "FROM":
 			hasFrom = true
+			for _, image := range fields[1:] {
+				if !strings.HasPrefix(image, "--") {
+					d.baseImage(file, image)
+					break
+				}
+			}
 			user = ""
 		case "EXPOSE":
 			for _, v := range fields[1:] {
@@ -46,6 +52,11 @@ func (d *detector) docker(file, body string) {
 				d.issue("blocker", "env-in-image", file, "Remove explicit environment file copies from the image.")
 			}
 		case "ARG", "ENV":
+			key, _, _ := strings.Cut(fields[1], "=")
+			if keyName.MatchString(key) && strings.EqualFold(fields[0], "ARG") {
+				d.fact("build argument", key, file)
+				d.publicKey(key, file)
+			}
 			if secretArg.MatchString(line) {
 				d.issue("warning", "sensitive-build-input", file, "Use secret mounts or runtime injection for sensitive values.")
 			}
@@ -121,6 +132,7 @@ func (d *detector) composeBody(file, body string) {
 			}
 		}
 		if s.Image != "" && !strings.Contains(s.Image, "$") {
+			d.baseImage(file, s.Image)
 			image, _, _ := strings.Cut(path.Base(s.Image), ":")
 			image, _, _ = strings.Cut(image, "@")
 			if label := services[image]; label != "" {
@@ -204,7 +216,9 @@ func (d *detector) deploy(file, body string) {
 	}
 	for _, key := range p.Required {
 		if keyName.MatchString(key) {
-			d.variable(key, file).required = true
+			v := d.variable(key, file)
+			v.required = true
+			v.origin = file
 			d.fact("reference", key, file)
 		} else {
 			d.invalid(file)
@@ -231,6 +245,9 @@ func (d *detector) deploy(file, body string) {
 	}
 }
 func (d *detector) finish() {
+	if d.hasEnv && d.files[".gitignore"] == "" && d.parent == nil {
+		d.issue("warning", "env-git", ".", "Verify environment files are kept out of version control.")
+	}
 	if !d.has("language") && !d.has("manifest") && !d.has("container") {
 		d.issue("unknown", "stack", ".", "Identify the application root, runtime and entrypoint manually.")
 	}
@@ -284,7 +301,7 @@ func (d *detector) finish() {
 		}
 		if v.required {
 			d.issue("blocker", "env-required", v.origin, "Supply "+key+" securely or confirm it is already provisioned remotely.")
-		} else if v.referenced || v.example {
+		} else if !v.defaulted && (v.referenced || v.example) {
 			d.issue("warning", "env-unresolved", v.origin, "Check "+key+" for a default or an external provider.")
 		}
 	}

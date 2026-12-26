@@ -97,11 +97,9 @@ var manifests = aliases(map[string]string{
 
 func manifest(n string) string {
 	switch path.Ext(n) {
-	case ".csproj", ".fsproj",
-		".vbproj":
+	case ".csproj", ".fsproj", ".vbproj":
 		return ".NET"
-	case ".sln",
-		".slnx":
+	case ".sln", ".slnx":
 		return "workspace"
 	case ".cabal":
 		return "Cabal"
@@ -195,8 +193,7 @@ func configLabel(n string) string {
 		return v
 	}
 	switch path.Ext(n) {
-	case ".ts", ".js", ".mts", ".cjs", ".mjs",
-		".cts":
+	case ".ts", ".js", ".mts", ".cjs", ".mjs", ".cts":
 		return configs[strings.TrimSuffix(n, path.Ext(n))]
 	}
 	return ""

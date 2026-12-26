@@ -8,9 +8,9 @@ import (
 )
 
 type variable struct {
-	scopeCount                                         int
-	referenced, required, provided, example, generated bool
-	origin                                             string
+	scopeCount                                                    int
+	referenced, required, provided, example, generated, defaulted bool
+	origin                                                        string
 }
 
 var keyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -36,6 +36,7 @@ var envRef = regexp.MustCompile(`(?:` +
 	`(?:\b(?:process\.env|import\.meta\.env|Bun\.env|os\.environ|ENV|env|System\.env)|\$_ENV|\$_SERVER)\s*\[\s*["']|\$\{)([A-Za-z_][A-Za-z0-9_]{0,127})\b`)
 var destructure = regexp.MustCompile(`\b(?:const|let|var)\s*\{([^{}]{1,512})\}\s*=\s*(?:process|import\.meta|Bun)\.env\b`)
 var assignment = regexp.MustCompile(`os\.environ\s*\[\s*["'][a-zA-Z0-9_]+["']\s*\]\s*=[^=]`)
+var defaultRef = regexp.MustCompile(`^(?:["']?(?:\]|\))?\s*(?:\|\||\?\?|\bor\b)|:-|:?-|["']\s*,)`)
 var hardRef = regexp.MustCompile(`(?:os\.environ\s*\[|ENV\s*\[|ENV\.fetch|System\.fetch_env!|getOrThrow)`)
 var envTemplate = regexp.MustCompile(`(?i)(?:^|[.\-_])(example|sample|template|dist|defaults)(?:[.\-_]|$)`)
 
@@ -60,29 +61,33 @@ func (d *detector) references(rel, body string) {
 				key, _, _ = strings.Cut(key, "=")
 				key = strings.TrimSpace(key)
 				if keyName.MatchString(key) {
+					d.publicKey(key, rel)
 					d.variable(key, rel).referenced = true
 					d.fact("reference", key, rel)
 				}
 			}
 		}
-		for _, match := range envRef.FindAllStringSubmatch(s, 64) {
-			key := match[1]
-			if strings.HasPrefix(match[0], "${") && (!strings.HasSuffix(rel, ".yaml") && !strings.HasSuffix(rel, ".yml") && !strings.HasSuffix(rel, ".properties") && !strings.HasSuffix(rel, ".sh") && !dockerfile(path.Base(rel))) {
+		for _, pos := range envRef.FindAllStringSubmatchIndex(s, 64) {
+			key := s[pos[2]:pos[3]]
+			lookup := s[pos[0]:pos[1]]
+			tail := s[pos[1]:]
+			if strings.HasPrefix(lookup, "${") && (!strings.HasSuffix(rel, ".yaml") && !strings.HasSuffix(rel, ".yml") && !strings.HasSuffix(rel, ".properties") && !strings.HasSuffix(rel, ".sh") && !dockerfile(path.Base(rel))) {
 				continue
 			}
-			if (strings.HasPrefix(match[0], "env.") || strings.HasPrefix(match[0], "config(")) && strings.ToUpper(key) != key {
+			if (strings.HasPrefix(lookup, "env.") || strings.HasPrefix(lookup, "config(")) && strings.ToUpper(key) != key {
 				continue
 			}
-			if strings.HasPrefix(key, "NEXT_PUBLIC_") || strings.HasPrefix(key, "VITE_") || strings.HasPrefix(key, "REACT_APP_") || strings.HasPrefix(key, "NUXT_PUBLIC_") {
-				d.fact("public build key", key, rel)
-				if sensitiveKey.MatchString(key) {
-					d.issue("warning", "public-secret", rel, "Confirm that "+key+" may be exposed to browsers.")
-				}
-			}
+			d.publicKey(key, rel)
 			v := d.variable(key, rel)
 			v.referenced = true
-			if hardRef.MatchString(match[0]) && !strings.Contains(s, ",") || strings.Contains(s, "${"+key+":?") {
+			fallback := defaultRef.MatchString(tail)
+			if fallback {
+				v.defaulted = true
+				d.fact("possible default", key, rel)
+			}
+			if hardRef.MatchString(lookup) && !fallback || strings.HasPrefix(tail, ":?") || strings.HasPrefix(tail, "?}") {
 				v.required = true
+				v.origin = rel
 			}
 			d.fact("reference", key, rel)
 		}
@@ -131,12 +136,17 @@ func (d *detector) environment(rel, body string) {
 		seen[key] = true
 		v := d.variable(key, rel)
 		d.fact("environment key", key, rel)
+		d.publicKey(key, rel)
 		if sample {
 			v.example = true
 			continue
 		}
 		v.scopeCount++
-		value = strings.Trim(strings.TrimSpace(value), "'\"")
+		value = strings.TrimSpace(value)
+		if before, _, ok := strings.Cut(value, " #"); ok && !strings.HasPrefix(value, "'") && !strings.HasPrefix(value, "\"") {
+			value = strings.TrimSpace(before)
+		}
+		value = strings.Trim(value, "'\"")
 		if value != "" && !strings.HasPrefix(value, "#") {
 			v.provided = true
 		}
@@ -183,6 +193,7 @@ var imports = regexp.MustCompile(`(?m)^\s*(?:from\s+|import\s+(?:[\w{}, *]+\s+fr
 var prismaProvider = regexp.MustCompile(`provider\s*=\s*["'](postgresql|mysql|mongodb|sqlite|cockroachdb|sqlserver)["']`)
 
 func (d *detector) source(file, body string) {
+	d.webSource(file, body)
 	for _, m := range imports.FindAllStringSubmatch(body, 128) {
 		d.dependency(m[1], file)
 	}

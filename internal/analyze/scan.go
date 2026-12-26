@@ -41,7 +41,9 @@ type Issue struct {
 }
 
 type detector struct {
-	hasEnv bool
+	nodeMajor int
+	nodeFile  string
+	hasEnv    bool
 	Project
 	files            map[string]string
 	facts            map[string]*Fact
@@ -107,6 +109,7 @@ func words(s string) map[string]bool {
 }
 
 var ignored = words(".git .github .hg .svn .aws .ssh .gnupg .kube .idea .vscode .terraform .cache .yarn .pnpm-store node_modules bower_components vendor .venv venv __pycache__ .pytest_cache .tox .mypy_cache .gradle .dart_tool .next .nuxt .output .svelte-kit .angular .turbo .vercel .serverless dist build coverage target obj out generated storybook-static test-results reports cache .parcel-cache _build deps")
+var entryNames = words("server.js server.ts app.js app.py main.py index.php server.rb")
 var extra = words("Dockerfile Containerfile compose.yaml compose.yml docker-compose.yml docker-compose.yaml index.html Procfile Makefile manage.py artisan config.ru")
 
 func dockerfile(n string) bool {
@@ -179,7 +182,7 @@ func Scan(ctx context.Context, dir string, recursive bool) (Report, error) {
 		if manifest(n) != "" {
 			roots[folder] = true
 		}
-		if extra[n] || dockerfile(n) || composeFile(n) {
+		if extra[n] || dockerfile(n) || composeFile(n) || n == "glx-deploy.yaml" || recursive && entryNames[n] {
 			candidates[folder] = true
 		}
 		files[p] = folder
@@ -194,6 +197,14 @@ func Scan(ctx context.Context, dir string, recursive bool) (Report, error) {
 	for _, folder := range slices.Sorted(maps.Keys(candidates)) {
 		if recursive || folder == "." || owner(folder, roots) == "" {
 			roots[folder] = true
+		}
+	}
+	if !roots["."] {
+		for p, dir := range files {
+			if owner(dir, roots) == "" && (languages[path.Ext(p)] != "" || envFile(path.Base(p))) {
+				roots["."] = true
+				break
+			}
 		}
 	}
 	if len(roots) == 0 {

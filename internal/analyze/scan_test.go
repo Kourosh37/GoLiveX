@@ -237,3 +237,29 @@ func TestDeploymentConflicts(t *testing.T) {
 		}
 	}
 }
+func TestProductionSignals(t *testing.T) {
+	p := scan(t, fixture(t, map[string]string{
+		".nvmrc": "20", "Dockerfile": "FROM node:22-alpine\nARG NEXT_PUBLIC_URL\nARG API_KEY\nHEALTHCHECK CMD true",
+		"src/api.ts": "@Get('health')\n@Cron('fixture')\n@Processor('queue')",
+		".env.local": "NEXT_PUBLIC_PASSWORD=CANARY",
+	}), false).Projects[0]
+	facts(t, p, "container runtime=Node.js 22", "build argument=NEXT_PUBLIC_URL", "public build key=NEXT_PUBLIC_PASSWORD", "health endpoint=/health", "schedule=scheduled task", "worker=worker declaration")
+	for _, code := range []string{"runtime-conflict", "sensitive-build-input", "public-secret"} {
+		if !issue(p, code) {
+			t.Error(code)
+		}
+	}
+}
+func TestDefaultsAndExplicitRequirements(t *testing.T) {
+	dir := fixture(t, map[string]string{
+		"app.ts": "const port = process.env.PORT ?? 4000",
+		"main.py": `value = os.getenv("OPTIONAL", "CANARY")
+print(os.environ["MUST"], "absent")`,
+		"compose.yaml": "services: {app: {image: 'service:1', environment: {MODE: '${MODE:-dev}'}}}",
+	})
+	p := scan(t, dir, false).Projects[0]
+	facts(t, p, "possible default=PORT", "possible default=OPTIONAL", "possible default=MODE")
+	if !issue(p, "env-required") || issue(p, "env-unresolved") {
+		t.Fatal(p.Issues)
+	}
+}
