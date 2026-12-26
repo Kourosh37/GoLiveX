@@ -69,6 +69,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertFalse(list(self.images.iterdir()))
 
     def test_activation_and_health_failure(self):
+        self.docker.return_value = "sha256:abc"
         deploy.activate(self.root, self.req)
         original = self.env.read_text()
         self.assertTrue(original.startswith("KEEP=private-value\nTOKEN="))
@@ -84,6 +85,7 @@ class DeploymentTest(unittest.TestCase):
         self.assertTrue((self.images/"pending.json").exists())
 
     def test_migration_failure_blocks_retry(self):
+        self.docker.return_value = "sha256:abc"
         self.req["Migration"] = dict(Service="app", Command="fixture")
         self.compose.side_effect = [None, deploy.Failure("failed")]
         with self.assertRaises(deploy.Failure):
