@@ -56,6 +56,39 @@ class DeploymentTest(unittest.TestCase):
             deploy.dispatch(self.req, None)
         self.assertEqual(self.env.read_text(), "KEEP=private-value\n")
 
+    def test_environment_plan(self):
+        before = self.env.read_text()
+        self.req.update(EnvKeys=["NEW"], EnvStamp=deploy.stamp(self.env), Required=["NEW"])
+        state = deploy.dispatch(self.req, None)
+        self.assertNotIn("private-value", str(state))
+        self.assertEqual(self.env.read_text(), before)
+        self.req.update(Action="activate", Expected=state["Revision"], EnvPatch={"NEW": "new-secret"})
+        self.docker.side_effect = lambda *a, **kw: str(self.root) if a[0] == "info" else "sha256:abc"
+        deploy.dispatch(self.req, None)
+        self.assertTrue(self.env.read_text().startswith(before + "NEW=new-secret\n"))
+        self.assertNotIn("new-secret", (self.images/"active.json").read_text())
+        self.req.update(Action="inspect", EnvStamp="stale")
+        with self.assertRaisesRegex(deploy.Failure, "environment changed"):
+            deploy.dispatch(self.req, None)
+
+    def test_server_conflict_and_compose_rejection(self):
+        self.req.update(EnvKeys=["KEEP"], Force=True, EnvPatch={"KEEP": "new-secret"})
+        with self.assertRaisesRegex(deploy.Failure, "Conflicting"):
+            deploy.dispatch(self.req, None)
+        self.req.update(ReplaceEnv=True)
+        self.docker.return_value = "sha256:abc"
+        self.compose.side_effect = deploy.Failure("config failed")
+        with self.assertRaisesRegex(deploy.Failure, "config failed"):
+            deploy.activate(self.root, self.req)
+        self.assertEqual(self.env.read_text(), "KEEP=private-value\n")
+
+    def test_readiness_only_returns_names(self):
+        self.req.update(Action="readiness")
+        state = deploy.dispatch(self.req, None)
+        self.assertEqual(state["Present"], ["KEEP"])
+        self.assertNotIn("private-value", str(state))
+        self.assertGreater(state["Free"], 0)
+
     def test_interrupted_corrupt_and_oversized(self):
         art = dict(Size=10, Bytes=3, Sum=hashlib.sha256(b"abc").hexdigest())
         self.req.update(Upload=art)

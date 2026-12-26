@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
+	"github.com/Kourosh37/GoLiveX/internal/analyze"
 	"github.com/Kourosh37/GoLiveX/internal/ci"
 	"github.com/spf13/cobra"
 )
@@ -18,13 +18,17 @@ func envCommand(ctx context.Context, file *string) *cobra.Command {
 	parent := command("env", "Manage a project's .env explicitly", "env init api", nil)
 	for _, action := range []string{"init", "edit", "validate", "push", "pull"} {
 		var force bool
+		var selected string
 		cmd := command(action+" project", action+" project environment", "env "+action+" api", nil)
 		cmd.Args = cobra.ExactArgs(1)
+		if action == "validate" {
+			cmd.Flags().StringVar(&selected, "env-file", "", "Check a project-root .env file instead of .env")
+		}
 		if action == "push" || action == "pull" {
 			cmd.Flags().BoolVar(&force, "force", false, "Replace a conflicting destination")
 		}
 		cmd.RunE = func(_ *cobra.Command, args []string) error {
-			if err := manageEnv(ctx, *file, args[0], action, force); err != nil {
+			if err := manageEnvFile(ctx, *file, args[0], action, force, selected); err != nil {
 				return err
 			}
 			fmt.Println("✓", args[0], "environment", action)
@@ -32,24 +36,16 @@ func envCommand(ctx context.Context, file *string) *cobra.Command {
 		}
 		parent.AddCommand(cmd)
 	}
+	parent.AddCommand(reviewCommand(ctx, file, "import"), reviewCommand(ctx, file, "diff"))
 	return parent
 }
 func validateEnv(text string, d deployment) error {
-	seen := map[string]bool{}
-	for _, line := range strings.Split(text, "\n") {
-		if v := strings.TrimSpace(line); v == "" || strings.HasPrefix(v, "#") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		_, dup := seen[key]
-		if !ok || !envName.MatchString(key) || dup {
-			return errors.New("invalid or duplicate .env assignment")
-		}
-		v := strings.TrimSpace(value)
-		seen[key] = v != "" && v != "''" && v != "\"\""
+	seen, e := parseAssignments(text, false)
+	if e != nil {
+		return e
 	}
 	for _, key := range append(append([]string{}, d.Required...), d.Generate...) {
-		if !seen[key] {
+		if !present(seen[key]) {
 			return fmt.Errorf("missing .env key %s", key)
 		}
 	}
@@ -60,13 +56,16 @@ func privateEnv(path string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New("expected regular .env file")
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return "", errors.New("expected regular .env file up to 1 MiB")
 	}
 	b, e := os.ReadFile(path)
 	return string(b), e
 }
 func manageEnv(ctx context.Context, file, name, action string, force bool) error {
+	return manageEnvFile(ctx, file, name, action, force, "")
+}
+func manageEnvFile(ctx context.Context, file, name, action string, force bool, selected string) error {
 	c, e := load(file)
 	if e != nil {
 		return e
@@ -87,6 +86,24 @@ func manageEnv(ctx context.Context, file, name, action string, force bool) error
 	d, _, e := parseDeploy(work, c.Proxy.Domain, map[string]bool{})
 	if e != nil {
 		return e
+	}
+	if selected != "" {
+		if !candidateEnv(selected) || action != "validate" {
+			return errors.New("expected project-root .env or .env.NAME")
+		}
+		values, err := readAssignments(dir, selected)
+		if err != nil {
+			return err
+		}
+		report, err := analyze.Scan(ctx, dir, false)
+		if err != nil {
+			return err
+		}
+		runtime, err := runtimeValues(values, buildInputs(report, values), d)
+		if err != nil {
+			return err
+		}
+		return validateEnv(envPlan{patch: runtime}.apply(""), d)
 	}
 	path := filepath.Join(dir, ".env")
 	original, e := privateEnv(path)
@@ -135,17 +152,16 @@ func manageEnv(ctx context.Context, file, name, action string, force bool) error
 			return e
 		}
 	}
-	// Fail closed inside Git, including repositories nested below a workspace.
-	git := exec.CommandContext(ctx, "git", "-C", dir, "check-ignore", "-q", "--", ".env")
-	if git.Run() != nil {
-		for p := dir; ; p = filepath.Dir(p) {
-			if _, e = os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(e) {
-				return errors.New("exclude .env from Git and untrack it first")
-			}
-			if filepath.Dir(p) == p {
-				break
-			}
-		}
+	return saveEnvironment(ctx, path, text, original, exists, action == "edit", d)
+}
+
+func saveEnvironment(ctx context.Context, path, text, original string, exists, edit bool, d deployment) error {
+	dir := filepath.Dir(path)
+	if err := checkEnvIgnored(ctx, dir, filepath.Base(path)); err != nil {
+		return err
+	}
+	if len(text) > 1<<20 {
+		return errors.New("environment exceeds 1 MiB")
 	}
 	f, e := os.CreateTemp(dir, ".env.glx-*")
 	if e != nil {
@@ -157,7 +173,7 @@ func manageEnv(ctx context.Context, file, name, action string, force bool) error
 	if e = errors.Join(e, f.Close()); e != nil {
 		return e
 	}
-	if action == "edit" {
+	if edit {
 		if e = launchEditor(ctx, tmp); e != nil {
 			return e
 		}
@@ -183,4 +199,20 @@ func manageEnv(ctx context.Context, file, name, action string, force bool) error
 		return errors.New("local .env changed; retry")
 	}
 	return os.Rename(tmp, path)
+}
+
+func checkEnvIgnored(ctx context.Context, dir, name string) error {
+	// Fail closed inside Git, including repositories nested below a workspace.
+	git := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", dir, "check-ignore", "-q", "--", name)
+	if git.Run() != nil {
+		for p := dir; ; p = filepath.Dir(p) {
+			if _, e := os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(e) {
+				return fmt.Errorf("exclude %s from Git and untrack it first", name)
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+	return nil
 }

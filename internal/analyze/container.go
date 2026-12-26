@@ -41,6 +41,18 @@ func (d *detector) docker(file, body string) {
 			d.fact("start", "container command", file)
 		case "USER":
 			user = fields[1]
+		case "RUN":
+			for _, field := range fields[1:] {
+				if !strings.HasPrefix(field, "--mount=type=secret,") {
+					continue
+				}
+				for _, part := range strings.Split(field, ",") {
+					name, key, _ := strings.Cut(part, "=")
+					if (name == "id" || name == "env") && keyName.MatchString(key) {
+						d.fact("build secret", key, file)
+					}
+				}
+			}
 		case "HEALTHCHECK":
 			if strings.ToUpper(fields[1]) != "NONE" {
 				d.fact("health check", "Docker", file)

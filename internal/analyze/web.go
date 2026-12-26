@@ -90,8 +90,12 @@ func (d *detector) webSource(file, body string) {
 		}
 	}
 }
+
+// PublicBuildKey identifies conventional browser-visible variable names.
+func PublicBuildKey(key string) bool { return publicPrefix.MatchString(key) }
+
 func (d *detector) publicKey(key, rel string) {
-	if publicPrefix.MatchString(key) {
+	if PublicBuildKey(key) {
 		d.fact("public build key", key, rel)
 		if sensitiveKey.MatchString(key) {
 			d.issue("warning", "public-secret", rel, "Confirm that "+key+" may be exposed to browsers.")

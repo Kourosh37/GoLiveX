@@ -8,7 +8,7 @@ import secrets
 if __name__ != "__main__":
     from host import (CADDY, SITE, MARK, NETWORK, Path, container, fcntl, json,
                       os, platform, require, shutil, subprocess, sys, tempfile,
-                      time, trusted, write)
+                      time, trusted, write, stats)
 
 
 class Failure(Exception):
@@ -69,6 +69,35 @@ def environment(text, req, fill=False):
             if fill:
                 text += ("\n" if text and not text.endswith("\n") else "") + key + "=" + secrets.token_hex(32) + "\n"
     return text
+
+
+def proposed_env(text, req, activate=False):
+    keys = req.get("EnvKeys") or []
+    patch = req.get("EnvPatch") or {}
+    if activate:
+        check(sorted(patch) == sorted(keys), "Environment plan changed")
+    if not keys:
+        return text
+    # Inspect, inventory and upload receive names only.
+    environment(text, dict(Required=[], Generate=[]))
+    lines = text.splitlines(keepends=True)
+    positions = {line.partition("=")[0]: i for i, line in enumerate(lines)}
+    for key in keys:
+        value = patch.get(key, "planned")
+        check(re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", key) and
+              value.splitlines() == [value] and value.strip() not in ("", "''", '""'),
+              "Invalid environment change")
+        assignment = key + "=" + value + "\n"
+        if key in positions:
+            i = positions[key]
+            check(req.get("ReplaceEnv") or lines[i].partition("=")[2].strip() in ("", "''", '""'),
+                  "Conflicting server value for " + key)
+            lines[i] = assignment
+        else:
+            if lines and not lines[-1].endswith("\n"):
+                lines.append("\n")
+            lines.append(assignment)
+    return "".join(lines)
 
 
 def stamp(file):
@@ -198,7 +227,10 @@ def inspect_project(root, req):
     docker("compose", "version")
     storage = Path(docker("info", "--format", "{{.DockerRootDir}}"))
     env, file = root/".env", root/"docker-compose.yaml"
-    environment(read(env), req)
+    before = stamp(env)
+    check(req.get("EnvStamp") in (None, before), "Remote environment changed; replan")
+    environment(proposed_env(read(env), req), req)
+    check(stamp(env) == before, "Remote environment changed; replan")
     raw = read(root/"images"/"active.json")
     active = json.loads(raw or "{}")
     check(not read(root/"images"/"pending.json"), "Pending release: review images/pending.json before retrying")
@@ -226,7 +258,7 @@ def inspect_project(root, req):
                 routed(active.get("Routes"))
         except Failure:
             healthy = False
-    return dict(Platform="linux/" + arch, Revision=digest(raw + stamp(env)),
+    return dict(Platform="linux/" + arch, Revision=digest(raw + before),
                 Active=active.get("Source",""), Healthy=healthy, Images=images,
                 Free=min(shutil.disk_usage(root/"images").free, shutil.disk_usage(storage).free))
 
@@ -258,17 +290,26 @@ def activate(root, req):
     for image in set(req["Images"].values()):
         check(docker("image", "inspect", "-f", "{{.Id}}", image) == image, "Missing release image")
         docker("image", "tag", image, runtime_tag(image))
-    original = read(env)
-    updated = environment(original, req, True)
-    if updated != original or not env.exists():
-        write(env, updated)
-    if env.stat().st_mode & 0o777 != 0o600:
-        os.chmod(env, 0o600)
     stage = images/req["Release"]
     stage.mkdir(mode=0o700)
     next_file = stage/"compose.yaml"
     write(next_file, req["Compose"])
-    compose(root, next_file, "config", "--quiet")
+    original = read(env)
+    check(req.get("EnvStamp") in (None, stamp(env)), "Remote environment changed; replan")
+    updated = environment(proposed_env(original, req, True), req, True)
+    existed = env.exists()
+    if updated != original or not env.exists():
+        write(env, updated)
+    if env.stat().st_mode & 0o777 != 0o600:
+        os.chmod(env, 0o600)
+    try:
+        compose(root, next_file, "config", "--quiet")
+    except Exception:
+        if not existed:
+            env.unlink()
+        elif updated != original:
+            write(env, original)
+        raise
     record = dict(Release=req["Release"], Source=req["Source"], Env=stamp(env),
                   Compose=digest(req["Compose"]), Images=req["Images"],
                   Checks=req["Checks"], Routes=req["Routes"], Migration="none")
@@ -307,14 +348,23 @@ def dispatch(req, stream):
         trusted(folder, directory=True)
         check(folder.is_dir(), "Run glx setup first")
     action = req["Action"]
+    if action == "readiness":
+        state = inspect_project(root, req)
+        file = root/".env"
+        present = [k for k, sep, v in (line.partition("=") for line in read(file).splitlines())
+                   if sep and re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", k) and v.strip() not in ("", "''", '""')]
+        return dict(Free=state["Free"], CPUs=os.cpu_count(), Memory=stats()[1], Present=present,
+                    Private=not file.exists() or file.stat().st_mode & 0o777 == 0o600)
     if action in ("inspect", "inventory"):
         return inspect_project(root, req)
     with lock(root):
         if action in ("push", "pull"):
             file = root/".env"
+            before = stamp(file)
             old = read(file)
             if action == "pull":
-                return dict(Env=old)
+                check(stamp(file) == before, "Remote environment changed; replan")
+                return dict(Env=old, EnvStamp=before)
             check(not read(root/"images"/"pending.json"), "Review pending release first")
             check(req["Force"] or not old or old == req["Env"], "Remote .env exists; use --force")
             environment(req["Env"], req)

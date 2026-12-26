@@ -87,6 +87,7 @@ func (d *detector) references(rel, body string) {
 			}
 			if hardRef.MatchString(lookup) && !fallback || strings.HasPrefix(tail, ":?") || strings.HasPrefix(tail, "?}") {
 				v.required = true
+				d.fact("required reference", key, rel)
 				v.origin = rel
 			}
 			d.fact("reference", key, rel)

@@ -27,8 +27,17 @@ import (
 //go:embed remote/deploy.py
 var deployScript string
 
-type deployOptions struct{ dry, force, offline, local, require bool }
+type deployOptions struct {
+	envFile                             string
+	replaceEnv                          bool
+	dry, force, offline, local, require bool
+}
 type remoteState struct {
+	CPUs                            int
+	Memory                          int64
+	Private                         bool
+	Present                         []string
+	EnvStamp                        string
 	Platform, Revision, Active, Env string
 	Healthy                         bool
 	Free                            int64
@@ -39,6 +48,10 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	EnvStamp                                              *string
+	EnvKeys                                               []string
+	EnvPatch                                              assignments
+	ReplaceEnv                                            bool
 	Root, Domain, Source, Release, Expected, Compose, Env string
 	Required, Generate                                    []string
 	Routes, Checks                                        []endpoint
@@ -48,6 +61,7 @@ type rollout struct {
 	Offline, Force                                        bool
 }
 type job struct {
+	patch           assignments
 	name, dir, work string
 	spec            deployment
 	stack           production
@@ -126,6 +140,8 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	} {
 		cmd.Flags().BoolVar(f.v, f.key, false, f.help)
 	}
+	cmd.Flags().StringVar(&o.envFile, "env-file", "", "Merge runtime values from a project .env file during activation")
+	cmd.Flags().BoolVar(&o.replaceEnv, "replace-env", false, "Allow replacement of conflicting server values from --env-file")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "require-ci")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "dry-run")
 	cmd.RunE = func(c *cobra.Command, args []string) error {
@@ -142,6 +158,17 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	targets, e := ciTargets(file, project, true, true)
 	if e != nil {
 		return e
+	}
+	if o.replaceEnv && o.envFile == "" {
+		return errors.New("--replace-env requires --env-file")
+	}
+	if o.envFile != "" {
+		if len(targets) != 1 {
+			return errors.New("--env-file requires one project")
+		}
+		if !candidateEnv(o.envFile) {
+			return errors.New("expected project-root .env or .env.NAME")
+		}
 	}
 	if !o.dry && !o.offline {
 		if e = dialog.requirements(ctx, needsGit(targets), true); e != nil {
@@ -192,6 +219,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		return e
 	}
 	for _, j := range jobs {
+		if o.envFile != "" {
+			if e = deployEnvironment(ctx, j, s, o); e != nil {
+				return e
+			}
+		}
 		j.state, e = s.call(ctx, "inspect", j.req, nil)
 		if e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
@@ -294,7 +326,7 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		return errors.New("unsupported host platform")
 	}
 	j.req.Expected = st.Revision
-	same := st.Active == j.req.Source && st.Healthy
+	same := st.Active == j.req.Source && st.Healthy && len(j.patch) == 0
 	for name, v := range j.stack.Services {
 		ref := v.Image
 		_, build := j.spec.Builds[name]
@@ -475,6 +507,8 @@ func (j *job) apply(ctx context.Context, s connection, temp string) error {
 			return err
 		}
 	}
-	_, e := s.call(ctx, "activate", j.req, nil)
+	req := j.req
+	req.EnvPatch = j.patch
+	_, e := s.call(ctx, "activate", req, nil)
 	return e
 }
