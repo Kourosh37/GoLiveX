@@ -1,4 +1,4 @@
-# Deployment preview for v0.5.0
+# Deployment preview for v0.10.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
@@ -56,7 +56,7 @@ deploy:
     - {service: web, port: 80, path: /}
 ```
 
-Routes default to the workspace domain. Add `domain: api.example.com` to select another hostname. Longer prefixes match first, with segment boundaries and the original path preserved. A single remote project owns each domain and prefix. Caddy uses project-specific network aliases. Keep custom sites outside the generated block and avoid duplicate site addresses. Review DNS, public certificate access and upstream compatibility first. The route itself must answer GET with 2xx or 3xx. GoLiveX tests HTTPS through loopback with the public hostname. It does not check external DNS or firewalls.
+Routes default to the workspace domain. Add `domain: api.example.com` to select another hostname. Longer prefixes match first, with segment boundaries and the original path preserved. A single remote project owns each domain and prefix. Caddy uses project-specific network aliases. Keep custom sites outside the generated block and avoid duplicate site addresses. Review DNS, public certificate access and upstream compatibility first. The route itself must answer GET with 2xx or 3xx. GoLiveX tests the configured protocol through loopback with the public hostname. It does not check external DNS or firewalls.
 
 ## Environment and deployment
 
@@ -80,23 +80,14 @@ Push and pull refuse conflicting destinations unless given `--force`. Edit valid
 - `--dry-run` inspects Docker, the host and active releases. Image counts are estimates. Actual compressed bytes are measured during packaging. No source, secrets or artifacts are uploaded during inspection.
 - Ordinary deployment works without CI. `--local-ci` runs full checks before SSH and conflicts with dry-run and require-ci. `--require-ci` inspects the latest full success against the captured source, pipeline, CI image IDs and matching offline mode. Retry, partial, failed, cancelled and no-cache results do not qualify. History is editable local evidence. It does not attest to external dependencies, deployment base images or remote secrets.
 - The build uses a private snapshot with [CI file selection](local-ci.md). Include the deployment file, Compose, Dockerfile and all build inputs in that selection. Excluded files cannot be copied into builds. Worktree changes after capture apply on the next run.
-- `--offline` needs existing target images and exact cached builds. Routed changes are blocked because automatic TLS may use the internet. Existing Caddy renewal, application code and migration network access are outside the CLI's control.
-- `--force` recreates unchanged containers, rebuilds online and also runs configured migrations. Pin third-party references and refresh local tags deliberately. Missing images travel as whole gzip archives with SHA-256 verification. Docker IDs must survive save/load.
+- Use `--server-offline` for local builds with a disconnected server or `--offline` for cached target images on a disconnected workstation. See [offline HTTPS and package preparation](offline-https.md) before deploying routes.
+- `--force` recreates unchanged containers and rebuilds online. Already applied migration fingerprints are skipped. Pin third-party references and refresh local tags deliberately.
+- Missing images use verified compressed chunks. Use `--resume` to reuse a local archive manifest. Docker IDs must survive save/load.
 
 ## Recovery
 
-Optional migrations go under deploy.
-
-```yaml
-migrations:
-  service: api
-  command: ./bin/migrate
-```
-
-A migration runs through /bin/sh in the new image before Compose up, with dependencies already available externally or from a previous deployment. Use idempotent migrations compatible with running writers. Verify a separate restorable backup first. GoLiveX does not take a database backup or undo schema changes.
-
-Each project lock protects state checks and changes. Inspect `images/active.json`, `images/pending.json` and the release directory under images after interruption. Pending state blocks automatic retries. Check migration state, actual containers, data and Caddy privately before reconciling the journal. Failed health checks can leave new containers running. A retained previous Compose file alone cannot restore the database. Keep recovery assets until verified and manage old releases manually. No global pruning runs.
+Review the [release and recovery guide](releases.md) for staging strategies, backup commands, migration fingerprints, health failures and rollback. Start with `glx recovery status api` after an interrupted deployment. Check live services, Caddy, the environment and persistent data before resuming or aborting. Keep separate restorable backups.
 
 ## Design notes
 
-Both WhiteLand clients compare missing image content, stage releases, journal changes and verify readiness. Their clean-HEAD policy, fixed deployment order, service names and database-specific backup and migration history do not generalize to every application. GoLiveX uses captured worktree inputs, whole missing images and explicit migration configuration. Block reuse and a rollback command are planned for v0.10.0.
+Both WhiteLand clients compare missing image content, stage releases, journal changes and verify readiness. GoLiveX uses captured worktree inputs, per-project locks, verified image chunks and explicit migration configuration. The application owner supplies database-specific backup and reversal commands.

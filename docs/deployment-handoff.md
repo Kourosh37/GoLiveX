@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The v0.6.0 development build adds [read-only project analysis](analyze.md). The v0.7.0 development build implements [Docker generation and verification](dockerize.md). The v0.8.0 development build adds [environment import and production readiness](environment.md). The v0.9.0 build adds [multi-project workspaces](workspaces.md). Continue with incremental transfers and rollback for v0.10.0.
+The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The v0.6.0 development build adds [read-only project analysis](analyze.md). The v0.7.0 development build implements [Docker generation and verification](dockerize.md). The v0.8.0 development build adds [environment import and production readiness](environment.md). The v0.9.0 build adds [multi-project workspaces](workspaces.md). The v0.10.0 development build adds [manual TLS and offline bootstrap](offline-https.md) plus [incremental transfers, deployment history and recovery](releases.md). Continue with service lifecycle commands, logs and monitoring for v0.11.0.
 
 The WhiteLand comparison, schema and initial engine are complete. Local checks covered the Go race suite, vet, Python tests, Docker integration, offline CI and six cross-builds. A temporary two-project fixture used real Docker with simulated SSH. Updating only the frontend preserved the backend environment, Compose file and active release. Caddy accepted a generated configuration.
 
@@ -98,8 +98,8 @@ Each remote project retains its own `/opt/<project>/{images/,data/,.env,docker-c
 
 - How to order dependent projects and handle failures after earlier projects succeed.
 - How to declare HTTP checks, route ownership, path-prefix behavior and migration retry safety.
-- How offline mode handles public TLS issuance or renewal by Caddy. Report any operation requiring network access before applying it.
-- Whether to reuse the existing WhiteLand chunk protocol now or begin with whole changed images. Fine-grained deltas and a user-facing rollback command are planned for v0.10.0.
+- Exercise manual certificate replacement and recovery on a disconnected host. Verify local DNS issuance against a staging CA before using live credentials.
+- Test interrupted chunk transfers, staged switching, offline package dependency resolution and compatible rollback on disposable hosts.
 
 ## Verification and release
 

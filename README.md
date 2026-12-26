@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.9.0 development build adds [multi-project workspaces](docs/workspaces.md) to [environment import and production readiness](docs/environment.md) alongside [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.10.0 development build supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -119,6 +119,8 @@ projects:
 
 Paths resolve from the configuration directory. Give each service a distinct directory directly under `/opt`. The shared proxy reserves `/opt/caddy`. Keep credentials outside this file. For editing, set `VISUAL` or `EDITOR` to a blocking editor such as `code --wait`. The fallback is vi or Windows Notepad. Invalid edits are discarded.
 
+If only the server lacks internet access, configure [manual HTTPS](docs/offline-https.md) and use `glx deploy api --server-offline --resume`. Review changes with `glx diff api` and inspect history with `glx releases api`.
+
 ### Diagnostics
 
 Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
@@ -164,8 +166,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.9.0 -m "GoLiveX v0.9.0"
-git push origin v0.9.0
+git tag -a v0.10.0 -m "GoLiveX v0.10.0"
+git push origin v0.10.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -209,7 +211,7 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-The next phase focuses on incremental transfers and compatible rollbacks.
+The next phase focuses on service lifecycle commands, logs and monitoring.
 
 | Version | Priority |
 | --- | --- |
@@ -218,7 +220,7 @@ The next phase focuses on incremental transfers and compatible rollbacks.
 | v0.7.0 | [Generate and verify Docker files](docs/dockerize.md) with local prerequisite checks |
 | v0.8.0 | [Import existing environment files and check production readiness](docs/environment.md) |
 | v0.9.0 | [Discover projects and coordinate resources, routing and dependencies on one host](docs/workspaces.md) |
-| v0.10.0 | Transfer incremental changes and roll back compatible releases |
+| v0.10.0 | [Offline HTTPS](docs/offline-https.md), [incremental transfers and compatible rollback](docs/releases.md) |
 | v0.11.0 | Manage service lifecycles, logs and monitoring |
 | v0.12.0 | Back up, restore and migrate between hosts |
 | v0.13.0 | Manage multiple hosts and environments |

@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.9.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.10.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -39,9 +39,9 @@ GLX_TEST_DOCKER=1 python3 -B -m unittest discover -s cmd/glx/remote
 GLX_TEST_DOCKER=1 go test -count=1 -race ./...
 ```
 
-## v0.10.0 — Incremental transfer and rollback
+## v0.10.0 — Offline HTTPS, incremental transfer and rollback
 
-Preserve active release metadata, environment stamps, network ownership, port allocations and unrelated Caddy routes. Test interrupted transfers and rollback compatibility on disposable workloads. Require an explicit recovery plan for migrations and changed credentials.
+Prepare [certificates and offline dependencies](offline-https.md). Review `glx diff` and the [release and recovery guide](releases.md). Test interrupted transfers and rollback compatibility on disposable workloads. Require an explicit recovery plan for migrations and changed credentials.
 
 ## Optional analysis extensions
 
