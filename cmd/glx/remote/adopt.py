@@ -22,6 +22,7 @@ if __name__ != "__main__":
         re,
         shutil,
         stamp,
+        stats,
         subprocess,
         trusted,
         write,
@@ -45,6 +46,15 @@ def legacy_inventory():
                 restart += ":" + str(policy["MaximumRetryCount"])
             result[row["Name"].lstrip("/")] = dict(
                 cid=row["Id"],
+                id=row["Image"],
+                image=row["Config"]["Image"],
+                networks=sorted((row["NetworkSettings"].get("Networks") or {}).keys()),
+                ephemeral=labels.get("com.docker.compose.service") == "cache"
+                and "redis" in row["Config"]["Image"]
+                and any(
+                    "--save ''" in x and "--appendonly no" in x
+                    for x in row["Config"].get("Cmd") or []
+                ),
                 project=labels.get("com.docker.compose.project", ""),
                 service=labels.get("com.docker.compose.service", ""),
                 directory=labels.get("com.docker.compose.project.working_dir", ""),
@@ -52,6 +62,9 @@ def legacy_inventory():
                 exit_code=row["State"]["ExitCode"],
                 restart=restart,
                 mounts=[m["Source"] for m in row["Mounts"] if m.get("Source")],
+                volumeDestinations={
+                    m["Destination"]: m["Name"] for m in row["Mounts"] if m.get("Name")
+                },
                 volumes=[m["Name"] for m in row["Mounts"] if m.get("Name")],
                 ports=sorted(
                     {
@@ -107,6 +120,47 @@ def legacy_scan():
     return dict(Report=rows)
 
 
+def prepare_inventory():
+    rows = legacy_inventory()
+    meta = dict(containers=rows, internal={}, sources={})
+    report = []
+    for row in rows.values():
+        folder = row["directory"]
+        if (
+            folder in meta["sources"]
+            or folder == "/opt/caddy"
+            or not re.fullmatch(r"/(opt|srv)/[a-zA-Z0-9][a-zA-Z0-9_.-]*", folder)
+        ):
+            continue
+        base = Path(folder)
+        try:
+            for path in (base.parent, base, base / "data"):
+                trusted(path, True)
+            if not base.is_dir() or (base / "images" / "active.json").exists():
+                continue
+            children = (
+                sorted(path.name for path in (base / "data").iterdir())
+                if (base / "data").exists()
+                else []
+            )
+            check(len(children) <= 1024, "Too many legacy data entries")
+            meta["sources"][folder] = dict(env=(base / ".env").is_file(), data=children)
+        except (ValueError, OSError):
+            continue
+    ids = docker("network", "ls", "--filter", "driver=bridge", "-q").split()
+    check(len(ids) <= 512, "Too many Docker networks")
+    for start in range(0, len(ids), 32):
+        for network in json.loads(
+            docker("network", "inspect", *ids[start : start + 32])
+        ):
+            meta["internal"][network["Name"]] = network["Internal"]
+    if any(row["directory"] == "/opt/caddy" for row in rows.values()):
+        report.append(
+            "Preserve external Caddy, its certificates and its upstream networks. Verify private routes after cutover."
+        )
+    return dict(Metadata=meta, Report=report)
+
+
 def legacy_directory(item, source):
     if source.startswith("volume:"):
         name = source[7:]
@@ -139,6 +193,14 @@ def adoption_plan(targets, inventory, mode):
     envs = {}
     stamps = []
     report = []
+    free_ram = stats()[1] >> 20
+    report.append(
+        f"Available RAM {free_ram} MiB · sequential recreate · automatic cold backup of mapped data and source configuration"
+    )
+    if free_ram < 512:
+        report.append(
+            "Low available memory. Do not run both stacks concurrently. Check application limits."
+        )
     required = {}
     for t in reversed(targets):
         root = Path(t["Root"])
@@ -146,10 +208,38 @@ def adoption_plan(targets, inventory, mode):
         old = Path(a["Root"])
         trusted(old.parent, True)
         trusted(old, True)
+        for config in (old / ".env", old / "docker-compose.yaml"):
+            trusted(config)
+            check(
+                not config.exists() or config.stat().st_size <= 4 * 1024 * 1024,
+                "Oversized legacy configuration",
+            )
+        check(
+            (root / "data").stat().st_dev == root.stat().st_dev,
+            "Use one filesystem for backup and destination",
+        )
         check(
             old.is_dir() and not (old / "images" / "active.json").exists(),
             "Expected an unmanaged legacy directory",
         )
+        check(
+            not (root / ".glx-adoption-backup").exists()
+            and not (root / ".glx-adoption-backup").is_symlink(),
+            "Backup destination occupied",
+        )
+        check(
+            not (old / "images" / ".pending.json").exists(),
+            "Resolve interrupted legacy release first",
+        )
+        for network in t.get("External") or []:
+            check(
+                any(
+                    network in row.get("networks", [])
+                    for row in inventory.values()
+                    if row.get("directory") == str(old)
+                ),
+                "Missing legacy network " + network,
+            )
         check(not any((root / "data").iterdir()), "Use an empty GLX data directory")
         check(
             not any(
@@ -193,6 +283,10 @@ def adoption_plan(targets, inventory, mode):
             stamps.append(before)
             if not contents:
                 envs[env] = text
+            check(
+                not any(line.startswith("COMPOSE_") for line in text.splitlines()),
+                "Review COMPOSE_* controls before importing server .env",
+            )
             contents = text
             report.append("  Import server .env privately (0600)")
         else:
@@ -225,6 +319,14 @@ def adoption_plan(targets, inventory, mode):
                 + json.dumps(row["mounts"])
             )
         selected = [containers[n] for n in a["Containers"] or []]
+        for service, image in (t.get("Pinned") or {}).items():
+            check(
+                any(
+                    row.get("service") == service and row.get("id") == image
+                    for row in selected
+                ),
+                "Pinned legacy image changed for " + service,
+            )
         known = {"volume:" + v for row in selected for v in row["volumes"]}
         data = old / "data"
         trusted(data, True)
@@ -264,10 +366,11 @@ def adoption_plan(targets, inventory, mode):
             check(usage.returncode == 0, "Unable to measure data size")
             size = int(usage.stdout.split()[0])
             device = (root / "data").stat().st_dev
-            required[device] = required.get(device, 0) + size
+            required[device] = required.get(device, 0) + size * 2
             check(
-                required[device] < shutil.disk_usage(root / "data").free,
-                "Insufficient space for data copy",
+                required[device] + 16 * 1024 * 1024
+                < shutil.disk_usage(root / "data").free,
+                "Insufficient space for backup and data copy",
             )
             copies.append((path, root / "data" / dst))
             stamps.append(path.stat().st_ino)
@@ -380,6 +483,15 @@ def adoption_locked(req, roots):
                     and (row["status"] != "running" or current["exit_code"] != 137),
                     "Legacy service changed, restarted or was killed",
                 )
+            for t in req["Targets"]:
+                root = Path(t["Root"])
+                old = Path(t["Legacy"]["Root"])
+                vault = root / ".glx-adoption-backup"
+                vault.mkdir(mode=0o700)
+                (vault / "data").mkdir(mode=0o700)
+                for name in (".env", "docker-compose.yaml"):
+                    if (old / name).is_file():
+                        write(vault / name, read(old / name))
             for src, dst in copies:
                 check(
                     not any(
@@ -390,8 +502,13 @@ def adoption_locked(req, roots):
                     ),
                     "Source still mounted by running service",
                 )
+                backup = dst.parent.parent / ".glx-adoption-backup" / "data" / dst.name
+                progress("Cold backup " + str(src))
+                copy_legacy(src, backup)
                 progress("Copying " + str(src))
-                copy_legacy(src, dst)
+                copy_legacy(backup, dst)
+            for root in roots:
+                write(root / ".glx-adoption-backup" / "complete", state["id"])
         except Exception as exc:
             legacy_restore(containers)
             save("restored")
@@ -409,8 +526,81 @@ def adoption_locked(req, roots):
         and all(not rec or rec["id"] == state["id"] for rec in records),
         "Use the original project group",
     )
+    if mode == "rollback":
+        check(
+            state["phase"] in ("copied", "rolling-back"),
+            "Only an unfinished activation can be reverted",
+        )
+        inventory = legacy_inventory()
+        owned = []
+        for r in reversed(roots):
+            check(
+                read(r / ".glx-adoption-backup" / "complete") == state["id"],
+                "Missing complete cold backup",
+            )
+            releases = [
+                json.loads(
+                    read(r / "images" / file)
+                    or read(r / ".glx-adoption-backup" / file)
+                    or "{}"
+                )
+                for file in ("active.json", "pending.json")
+            ]
+            check(
+                not any(rec.get("Routes") for rec in releases),
+                "Review managed proxy routes before recovery",
+            )
+            for row in inventory.values():
+                if row["project"] != compose_name(r, r / "docker-compose.yaml"):
+                    continue
+                check(
+                    row["directory"] == str(r)
+                    and any(
+                        (rec.get("Images") or {}).get(row["service"]) == row["id"]
+                        for rec in releases
+                    ),
+                    "Unexpected GLX container. Review manually",
+                )
+                owned.append(row)
+        check(
+            all(
+                inventory.get(n, {}).get("cid") == row["cid"]
+                for n, row in state["containers"].items()
+            ),
+            "Legacy containers changed",
+        )
+        save("rolling-back")
+        for row in owned:
+            docker("update", "--restart=no", row["cid"])
+            if row["status"] == "running":
+                docker("stop", "--time", "90", row["cid"], timeout=120)
+        fresh = legacy_inventory()
+        check(
+            all(
+                row["status"] in ("created", "exited")
+                for row in fresh.values()
+                if row["project"]
+                in {compose_name(r, r / "docker-compose.yaml") for r in roots}
+            ),
+            "GLX services still running",
+        )
+        for r in roots:
+            for file in ("active.json", "pending.json"):
+                path = r / "images" / file
+                if path.exists():
+                    path.rename(r / ".glx-adoption-backup" / file)
+        legacy_restore(state["containers"])
+        save("restored")
+        return dict(
+            Report=[
+                "Legacy containers restored. GLX data retained separately. Check traffic and reconcile writes."
+            ]
+        )
     if mode == "abort":
-        check(state["phase"] not in ("complete", "restored"), "Adoption already closed")
+        check(
+            state["phase"] not in ("complete", "restored", "rolling-back"),
+            "Adoption closed or rollback in progress",
+        )
         for r in roots:
             check(
                 not any(
@@ -464,6 +654,8 @@ def adoption_locked(req, roots):
 
 
 def adopt_action(req):
+    if req["Mode"] == "prepare":
+        return prepare_inventory()
     if req["Mode"] == "scan":
         return legacy_scan()
     if req["Mode"] in ("plan", "stage", "copy"):

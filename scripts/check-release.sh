@@ -62,7 +62,9 @@ YAML
 "$glx" server use staging
 test "$("$glx" server current)" = staging
 "$glx" server use default
-for command in init dashboard deploy observe security recovery backup; do
+for command in init dashboard deploy observe security recovery backup adopt; do
   "$glx" "$command" --help >/dev/null
 done
+"$glx" adopt prepare --help | grep -q -- '--write'
+"$glx" adopt rollback --help >/dev/null
 echo "Release smoke checks passed"

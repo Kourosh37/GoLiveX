@@ -43,6 +43,10 @@ type deployment struct {
 	Routes, Checks     []endpoint
 }
 type runtimeService struct {
+	Init        bool              `yaml:"init,omitempty"`
+	StopGrace   string            `yaml:"stop_grace_period,omitempty"`
+	Tmpfs       []string          `yaml:"tmpfs,omitempty"`
+	Labels      map[string]string `yaml:"labels,omitempty"`
 	User        string            `yaml:"user,omitempty"`
 	ReadOnly    bool              `yaml:"read_only,omitempty"`
 	CapDrop     []string          `yaml:"cap_drop,omitempty"`
@@ -50,7 +54,7 @@ type runtimeService struct {
 	Pids        int               `yaml:"pids_limit,omitempty"`
 	Memory      string            `yaml:"mem_limit,omitempty"`
 	CPUs        float64           `yaml:"cpus,omitempty"`
-	Networks    map[string]any    `yaml:"networks,omitempty"`
+	Networks    attachments       `yaml:"networks,omitempty"`
 	Image       string            `yaml:"image"`
 	Command     []string          `yaml:"command,omitempty"`
 	Restart     string            `yaml:"restart,omitempty"`
@@ -58,14 +62,18 @@ type runtimeService struct {
 	Volumes     []string          `yaml:"volumes,omitempty"`
 	Environment map[string]string `yaml:"environment,omitempty"`
 	EnvFile     []string          `yaml:"env_file,omitempty"`
-	Depends     []string          `yaml:"depends_on,omitempty"`
+	Depends     conditions        `yaml:"depends_on,omitempty"`
 	Health      *struct {
+		StartPeriod       string `yaml:"start_period,omitempty"`
 		Test              []string
 		Interval, Timeout string `yaml:",omitempty"`
 		Retries           int    `yaml:",omitempty"`
 	} `yaml:"healthcheck,omitempty"`
 }
-type production struct{ Services map[string]runtimeService }
+type production struct {
+	Services map[string]runtimeService
+	Networks map[string]stackNetwork `yaml:"networks,omitempty"`
+}
 
 var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 var routePath = regexp.MustCompile("^/[a-zA-Z0-9_./-]*$")
@@ -115,6 +123,9 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 	if e := readSpec(dir, d.Compose, &p); e != nil {
 		return d, p, e
 	}
+	if e := p.validateGraph(); e != nil {
+		return d, p, e
+	}
 	has := func(s string) bool { _, ok := p.Services[s]; return ok }
 	if len(p.Services) == 0 {
 		return d, p, errors.New("missing production services")
@@ -142,7 +153,7 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 			return d, p, fmt.Errorf("%s: %w", name, err)
 		}
 		_, build := d.Builds[name]
-		if s.Networks != nil || !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
+		if !dnsLabel.MatchString(name) || build != (s.Image == "") || !build && !imageRef.MatchString(s.Image) {
 			return d, p, fmt.Errorf("%s: choose one build or literal image", name)
 		}
 		if s.CPUs < 0 || s.CPUs > 65536 || s.CPUs != s.CPUs || s.Memory != "" && !memoryLimit.MatchString(s.Memory) {
@@ -167,7 +178,7 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 				return d, p, errors.New("only .env is supported")
 			}
 		}
-		for _, v := range s.Depends {
+		for v := range s.Depends {
 			if !has(v) || v == name {
 				return d, p, errors.New("invalid depends_on")
 			}
@@ -209,7 +220,7 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 		d.Routes = []endpoint{r}
 	}
 	for i, x := range append(append([]endpoint{}, d.Routes...), d.Checks...) {
-		if !has(x.Service) || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {
+		if !has(x.Service) || len(p.Services[x.Service].Labels) > 0 || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {
 			return d, p, errors.New("invalid HTTP endpoint")
 		}
 		if e := validatePool(x, i < len(d.Routes)); e != nil {

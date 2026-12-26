@@ -46,7 +46,7 @@ func (j *job) releasePlan(ctx context.Context, o deployOptions) error {
 		if j.req.Strategy != "recreate" {
 			routed := slices.ContainsFunc(j.req.Routes, func(r endpoint) bool { return r.Service == name })
 			checked := slices.ContainsFunc(j.req.Checks, func(r endpoint) bool { return r.Service == name })
-			if !routed || !checked || len(s.Ports)+len(s.Volumes)+len(s.Depends)+len(j.req.NetworkOwners) > 0 || j.spec.Migrations != nil {
+			if !routed || !checked || len(s.Ports)+len(s.Volumes)+len(s.Depends)+len(j.stack.Networks)+len(j.req.NetworkOwners) > 0 || j.spec.Migrations != nil {
 				return errors.New("blue-green and rolling require independent, stateless, routed services with HTTP checks, no published ports, shared networks or migrations")
 			}
 		}

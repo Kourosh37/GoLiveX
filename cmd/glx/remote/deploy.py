@@ -133,9 +133,20 @@ def runtime_tag(image):
 def verify(root, file, images, checks):
     for service, image in images.items():
         cid = compose(root, file, "ps", "-q", service)
-        check(cid and "\n" not in cid, "Expected one running container for " + service)
+        if not cid:
+            cid = compose(root, file, "ps", "-aq", service)
+            check(cid and "\n" not in cid, "Missing service " + service)
+            data = json.loads(docker("inspect", cid))[0]
+            check(data["Image"] == image and
+                  (data["Config"]["Labels"] or {}).get("io.golivex.job") == "completion" and
+                  data["State"]["Status"] == "exited" and data["State"]["ExitCode"] == 0,
+                  "Stopped service or failed completion job: " + service)
+            continue
+        check("\n" not in cid, "Expected one running container for " + service)
         data = json.loads(docker("inspect", cid))[0]
         state = data["State"]
+        check((data.get("Config", {}).get("Labels") or {}).get("io.golivex.job") != "completion",
+              "Completion job still running: " + service)
         check(data["Image"] == image and state["Running"] and
               state.get("Health", {}).get("Status", "healthy") == "healthy",
               "Service not healthy: " + service)
@@ -143,7 +154,10 @@ def verify(root, file, images, checks):
             if endpoint["Service"] != service:
                 continue
             network = compose_name(root, file) + "_default"
-            ip = data["NetworkSettings"]["Networks"][network]["IPAddress"]
+            networks = data["NetworkSettings"]["Networks"]
+            address = networks.get(network) or next((v for v in networks.values() if v.get("IPAddress")), {})
+            ip = address.get("IPAddress")
+            check(ip, "No reachable service address")
             deadline = time.monotonic() + 30
             while True:
                 conn = http.client.HTTPConnection(ip, endpoint["Port"], timeout=3)
@@ -394,6 +408,10 @@ def inspect_project(root, req):
     check(not read(root/"images"/"pending.json"), "Pending release: review images/pending.json before retrying")
     check((not file.exists() and not active) or
           (active and digest(read(file)) == active["Compose"]), "Unmanaged or changed production Compose file")
+    for network in req.get("ExternalNetworks") or []:
+        raw = docker("network", "inspect", network, optional=True)
+        check(raw and json.loads(raw)[0]["Name"] == network and json.loads(raw)[0]["Driver"] == "bridge",
+              "Expected an existing Docker bridge: " + network)
     if req.get("NetworkOwners"):
         for network, owner in req["NetworkOwners"].items():
             info = docker("network", "inspect", network, optional=True)
@@ -875,7 +893,7 @@ def activate(root, req):
             staged_activation(root, req, record, next_file)
         else:
             progress("Starting services")
-            compose(root, next_file, *UP, *(["--force-recreate"] if req["Force"] else []))
+            compose(root, next_file, *UP[:-1], "300", *(["--force-recreate"] if req["Force"] else []), timeout=330)
             progress("Checking service health")
             verify(root, next_file, req["Images"], req["Checks"])
             if req["Routes"] or previous.get("Routes"):
@@ -1185,6 +1203,17 @@ def dispatch(req, stream):
             return {}
         state = inspect_project(root, req)
         check(state["Revision"] == req["Expected"], "Remote release or environment changed; replan")
+        if action == "adopt-validate":
+            # Use server-only interpolation before stopping any legacy service.
+            env = environment(proposed_env(read(root/".env"), req, True), req, True)
+            with tempfile.TemporaryDirectory(dir=root/"images") as tmp:
+                candidate = Path(tmp)/"candidate.env"
+                write(candidate, env)
+                result = subprocess.run(["docker", "compose", "-p", compose_name(root, root/"docker-compose.yaml"),
+                         "--project-directory", str(root), "--env-file", str(candidate), "-f", "-", "config", "--quiet"],
+                         input=req["Compose"].encode(), capture_output=True, timeout=60)
+                check(result.returncode == 0, "Server Compose validation failed. Check private environment and service settings")
+            return {}
         if action in ("chunks", "missing", "assemble"):
             return transfer(root, req, stream)
         if action == "upload":

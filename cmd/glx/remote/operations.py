@@ -141,6 +141,9 @@ def service_operation(root, op, args, services, revision, req):
     action = op["Action"]
     names = [op["Service"]] if op["Service"] else sorted(services)
     check(names and all(n in services for n in names), "No matching managed containers")
+    if action in ("start", "restart"):
+        names = [n for n in names if (services[n].get("Config", {}).get("Labels") or {}).get("io.golivex.job") != "completion"]
+        check(names, "Completion jobs run during deployment only")
     ids = [services[n]["Id"] for n in names]
     if action == "status":
         report = []

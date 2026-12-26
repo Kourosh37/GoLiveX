@@ -91,6 +91,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	ExternalNetworks                                              []string                `json:",omitempty"`
 	Adopt                                                         *adoptRequest           `json:",omitempty"`
 	Adoption                                                      string                  `json:",omitempty"`
 	Security                                                      *securityRequest        `json:",omitempty"`
@@ -588,6 +589,13 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			}
 			j.uploads = nil
 		}
+		for _, j := range jobs {
+			preview := j.req
+			preview.EnvPatch = j.patch
+			if _, e = s.call(ctx, "adopt-validate", preview, nil); e != nil {
+				return fmt.Errorf("%s: %w", j.name, e)
+			}
+		}
 		if e = o.beforeActivate(); e != nil {
 			return e
 		}
@@ -712,6 +720,13 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 		if build {
 			ref = buildReference(st.Platform, name, j.req.Source)
 		}
+		if strings.HasPrefix(ref, "sha256:") && hashName.MatchString(strings.TrimPrefix(ref, "sha256:")) {
+			j.req.Images[name] = ref
+			if st.Images[name] != ref {
+				same = false
+			}
+			continue
+		}
 		id := imageID(ctx, ref, st.Platform)
 		if id == "" && o.offline {
 			return fmt.Errorf("offline: missing %s image %s", st.Platform, ref)
@@ -771,9 +786,17 @@ func (j *job) transferEstimate(ctx context.Context) {
 }
 
 func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
+	built := map[buildSpec]string{}
 	for _, name := range slices.Sorted(maps.Keys(j.refs)) {
 		ref := j.refs[name]
 		if b, build := j.spec.Builds[name]; build && !j.cachedOnly {
+			if prior := built[b]; prior != "" {
+				if _, e := dockerOutput(ctx, "image", "tag", prior, ref); e != nil {
+					return e
+				}
+				j.req.Images[name] = prior
+				continue
+			}
 			args := []string{"buildx", "build", "--builder", "default", "--load", "--platform", j.state.Platform, "-t", ref, "-f", filepath.Join(j.work, b.Context, b.Dockerfile)}
 			if b.Target != "" {
 				args = append(args, "--target", b.Target)
@@ -794,6 +817,9 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 			return fmt.Errorf("missing target image %s", ref)
 		}
 		j.req.Images[name] = id
+		if b, ok := j.spec.Builds[name]; ok {
+			built[b] = id
+		}
 	}
 	// Include locally cached target images from older releases and other projects.
 	inventory, e := s.call(ctx, "inventory", j.req, nil)
@@ -807,10 +833,14 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 	var space int64
 	for name, id := range j.req.Images {
 		v := j.stack.Services[name]
+		pinned := strings.HasPrefix(v.Image, "sha256:")
 		v.Image = "glx-runtime:" + strings.TrimPrefix(id, "sha256:")
 		j.stack.Services[name] = v
 		if seen[id] {
 			continue
+		}
+		if pinned && j.promotion == nil {
+			return fmt.Errorf("pinned server image missing for %s. Restore it or review the image reference", name)
 		}
 		seen[id] = true
 		dir, e := cacheDir()

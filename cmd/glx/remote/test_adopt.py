@@ -79,6 +79,50 @@ class AdoptionTest(unittest.TestCase):
         with self.assertRaises(adopt.Failure):
             self.call("abort")
 
+    def test_rollback_after_partial_activation(self):
+        self.call("plan")
+        self.call("stage")
+        self.call("copy")
+        root = self.roots[0]
+        (root / "images/active.json").write_text(
+            json.dumps({"Images": {"api": "sha256:1"}})
+        )
+        row = dict(
+            project=deploy.compose_name(root, root / "docker-compose.yaml"),
+            directory=str(root),
+            service="api",
+            id="sha256:2",
+            status="running",
+            cid="new",
+        )
+        self.inventory.return_value = {"new": row}
+        with self.assertRaisesRegex(adopt.Failure, "Unexpected GLX"):
+            self.call("rollback")
+        row["id"] = "sha256:1"
+
+        def stop(*args, **kwargs):
+            if args[0] == "stop":
+                row["status"] = "exited"
+
+        with patch.object(adopt, "docker", side_effect=stop):
+            self.call("rollback")
+        self.assertIn("restored", str(self.call("status")))
+        self.assertEqual(row["status"], "exited")
+        vault = root / ".glx-adoption-backup"
+        self.assertTrue((vault / "active.json").exists())
+        self.assertEqual((vault / "data/uploads/file").read_text(), "bytes")
+        self.assertEqual((vault / ".env").read_text(), (self.old / ".env").read_text())
+        self.assertEqual(vault.stat().st_mode & 0o777, 0o700)
+
+    def test_network_and_pin_drift(self):
+        self.targets[0]["External"] = ["missing"]
+        with self.assertRaisesRegex(adopt.Failure, "Missing legacy network"):
+            self.call("plan")
+        self.targets[0]["External"] = []
+        self.targets[0]["Pinned"] = {"database": "sha256:abc"}
+        with self.assertRaisesRegex(adopt.Failure, "Pinned legacy"):
+            self.call("plan")
+
     def test_changed_env(self):
         self.call("plan")
         (self.old / ".env").write_text("KEY=changed\n")

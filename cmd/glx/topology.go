@@ -125,6 +125,13 @@ func allocatePorts(jobs []*job, taken map[string]string) error {
 
 func (j *job) topology(c config) error {
 	j.networks = map[string]any{}
+	for key, n := range j.stack.Networks {
+		j.networks[key] = n
+		if n.External {
+			j.req.ExternalNetworks = append(j.req.ExternalNetworks, n.Name)
+		}
+	}
+	slices.Sort(j.req.ExternalNetworks)
 	j.req.NetworkOwners = map[string]string{}
 	aliases := map[string]bool{}
 	for provider, p := range c.Projects {

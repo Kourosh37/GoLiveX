@@ -64,8 +64,28 @@ func TestAdoptRelease(t *testing.T) {
 	put("old/data/files/item", "test")
 	put("old/.env", "VALUE=test\n")
 	put("app/glx-deploy.yaml", "version: 1\ndeploy:\n  compose: compose.yaml\n  required: [VALUE]\n")
-	put("app/compose.yaml", `services:
+	id, err := exec.Command("docker", "image", "inspect", "-f", "{{.Id}}", "debian:bookworm-slim").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("app/compose.yaml", `networks:
+  core: {internal: true}
+services:
+  initialize:
+    networks: [core]
+    image: `+strings.TrimSpace(string(id))+`
+    restart: "no"
+    command: ["true"]
+  bootstrap:
+    networks: [core]
+    image: debian:bookworm-slim
+    depends_on:
+      initialize: {condition: service_completed_successfully}
+    command: ["true"]
   app:
+    networks: [core]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
     image: debian:bookworm-slim
     env_file: [.env]
     command: [sleep, "120"]
@@ -123,7 +143,7 @@ serve()
 	if err != nil || string(before) != string(after) {
 		t.Fatal("unchanged deployment should reuse the adopted release", err)
 	}
-	for f, want := range map[string]string{"images/adoption.json": "complete", "data/files/item": "test", "images/active.json": "Release"} {
+	for f, want := range map[string]string{".glx-adoption-backup/data/files/item": "test", "images/adoption.json": "complete", "data/files/item": "test", "images/active.json": "Release"} {
 		data, err := os.ReadFile(dir + "/new/" + f)
 		if err != nil || !strings.Contains(string(data), want) {
 			t.Fatal(f, err)

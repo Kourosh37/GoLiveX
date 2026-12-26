@@ -114,6 +114,8 @@ def observed_project(root, name, now, row):
                 and item["Image"] == image
                 and state.get("Health", {}).get("Status", "healthy") == "healthy"
             )
+            if item["Config"]["Labels"].get("io.golivex.job") == "completion":
+                healthy = item["Image"] == image and state.get("Status") == "exited" and state.get("ExitCode") == 0
             row["restarts"][key] = item.get("RestartCount", 0)
         probes[key] = healthy
         for ep in active.get("Checks") or []:
@@ -123,9 +125,9 @@ def observed_project(root, name, now, row):
             probes[probe] = False
             if healthy:
                 try:
-                    ip = item["NetworkSettings"]["Networks"][stack + "_default"][
-                        "IPAddress"
-                    ]
+                    networks = item["NetworkSettings"]["Networks"]
+                    address = networks.get(stack + "_default") or next((v for v in networks.values() if v.get("IPAddress")), {})
+                    ip = address.get("IPAddress")
                     if ip:
                         probes[probe] = observed_http(ip, ep["Port"], ep["Path"])
                 except (KeyError, OSError, http.client.HTTPException):

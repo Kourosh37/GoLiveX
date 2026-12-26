@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -55,6 +56,8 @@ func (a legacySource) validate(p project) error {
 }
 
 type adoptionTarget struct {
+	Pinned             map[string]string
+	External           []string
 	Name, Root         string
 	Legacy             legacySource
 	Required, Generate []string
@@ -90,20 +93,25 @@ func (c config) adoptionTargets(file, name string, deps, plan bool) ([]adoptionT
 			if err != nil {
 				return nil, err
 			}
+			for service, svc := range stack.Services {
+				if strings.HasPrefix(svc.Image, "sha256:") && !t.Legacy.Manual {
+					if t.Pinned == nil {
+						t.Pinned = map[string]string{}
+					}
+					t.Pinned[service] = svc.Image
+				}
+			}
+			for _, network := range stack.Networks {
+				if network.External {
+					t.External = append(t.External, network.Name)
+				}
+			}
+			slices.Sort(t.External)
 			if p.EnvFile == "" {
 				t.Required, t.Generate = d.Required, d.Generate
 			}
 			for dest := range t.Legacy.Data {
-				found := false
-				for _, svc := range stack.Services {
-					for _, mount := range svc.Volumes {
-						path, _, _ := strings.Cut(mount, ":")
-						if path == "./data" || path == "./data/"+dest || strings.HasPrefix(path, "./data/"+dest+"/") {
-							found = true
-						}
-					}
-				}
-				if !found {
+				if !stack.mountsData(dest) {
 					return nil, fmt.Errorf("%s: ./data/%s has no matching production mount", n, dest)
 				}
 			}
@@ -115,13 +123,15 @@ func (c config) adoptionTargets(file, name string, deps, plan bool) ([]adoptionT
 
 func adoptCommand(ctx context.Context, file *string) *cobra.Command {
 	parent := command("adopt", "Transfer existing deployments to fresh GLX projects", "adopt scan", nil)
+	parent.AddCommand(prepareCommand(ctx, file))
 	for mode, desc := range map[string]string{
-		"scan":   "List legacy containers, mounts, services and ports",
-		"plan":   "Review sources and validate destinations without changes",
-		"apply":  "Stage images, stop legacy writers, copy state and deploy",
-		"status": "Read the server handover journal",
-		"abort":  "Restore legacy writers before any activation",
-		"resume": "Retry deployment after a completed copy",
+		"scan":     "List legacy containers, mounts, services and ports",
+		"plan":     "Review sources and validate destinations without changes",
+		"apply":    "Stage images, stop legacy writers, copy state and deploy",
+		"status":   "Read the server handover journal",
+		"rollback": "Stop partial GLX releases and return to preserved legacy containers",
+		"abort":    "Restore legacy writers before any activation",
+		"resume":   "Retry deployment after a completed copy",
 	} {
 		var deps, offline bool
 		cmd := command(mode+" [project]", desc, "adopt "+mode, nil)
@@ -179,10 +189,13 @@ func adoptCommand(ctx context.Context, file *string) *cobra.Command {
 			}
 			req.Expected = st.Revision
 			fmt.Fprintln(d.out, "Verify a separate backup, compatible data formats and stopped external writers. Downtime during copy and activation. Legacy files remain. Traffic and external supervisors require operator review.")
+			if mode == "rollback" {
+				fmt.Fprintln(d.out, "DANGER: drain traffic now. The legacy stack will not include new writes. Reconcile copied databases and external side effects first.")
+			}
 			if e = confirmSnapshot(d, strings.ToUpper(mode)+" "+c.Server.Host); e != nil {
 				return e
 			}
-			if mode == "abort" {
+			if mode == "abort" || mode == "rollback" {
 				_, e = call(mode)
 				return e
 			}
