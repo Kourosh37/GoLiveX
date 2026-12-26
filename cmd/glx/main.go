@@ -21,7 +21,7 @@ func command(use, short, example string, run func() error) *cobra.Command {
 }
 func root(ctx context.Context) *cobra.Command {
 	var file string
-	var remote bool
+	var remote, install bool
 	r := command("glx", "GoLiveX · Project and server tools", "init\n  glx doctor", nil)
 	r.CompletionOptions.DisableDefaultCmd = true
 	r.PersistentFlags().StringVarP(&file, "config", "c", "golivex.yaml", "Configuration file")
@@ -43,10 +43,19 @@ func root(ctx context.Context) *cobra.Command {
 		}
 		return err
 	}), command("edit", "Edit a copy and save only valid changes", "config edit", func() error { return edit(ctx, file) }))
-	d := command("doctor", "Check local tools or inspect a trusted SSH server", "doctor\n  glx doctor --remote", func() error { return doctor(ctx, file, remote) })
+	var d *cobra.Command
+	d = command("doctor", "Check local tools or inspect a trusted SSH server", "doctor\n  glx doctor --remote\n  glx doctor --install", func() error {
+		if install {
+			return prompts(d).requirements(ctx, true, true)
+		}
+		return doctor(ctx, file, remote)
+	})
+	d.Flags().BoolVar(&install, "install", false, "Check local deployment tools and offer installation")
+
 	d.Flags().BoolVar(&remote, "remote", false, "Connect to the configured Linux server using SSH")
+	d.MarkFlagsMutuallyExclusive("install", "remote")
 	addRemoteCommands(r, ctx, &file)
-	r.AddCommand(analyzeCommand(ctx), envCommand(ctx, &file), deployCommand(ctx, &file), ciCommand(ctx, &file), cfg, d, uninstallCommand(ctx), command("init", "Create a configuration interactively", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
+	r.AddCommand(dockerizeCommand(ctx), analyzeCommand(ctx), envCommand(ctx, &file), deployCommand(ctx, &file), ciCommand(ctx, &file), cfg, d, uninstallCommand(ctx), command("init", "Create a configuration interactively", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
 		command("version", "Show the installed version offline", "version", func() error {
 			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 			return nil

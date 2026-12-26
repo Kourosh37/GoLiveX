@@ -80,6 +80,24 @@ func ciCommand(ctx context.Context, file *string) *cobra.Command {
 			if e != nil {
 				return e
 			}
+			if action == "run" && !o.Dry && !o.Offline {
+				need := toolsNeeded{docker: true, git: needsGit(targets)}
+				for _, dir := range targets {
+					data, err := os.ReadFile(filepath.Join(dir, ci.File))
+					if err != nil {
+						return err
+					}
+					pipeline, err := ci.Parse(data)
+					if err != nil {
+						return err
+					}
+					need.compose = need.compose || pipeline.Compose != ""
+					need.buildx = need.buildx || pipeline.Dockerfile != ""
+				}
+				if e = prompts(c).ensure(ctx, need); e != nil {
+					return e
+				}
+			}
 			names := make([]string, 0, len(targets))
 			for k := range targets {
 				names = append(names, k)

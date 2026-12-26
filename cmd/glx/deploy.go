@@ -128,11 +128,13 @@ func deployCommand(ctx context.Context, file *string) *cobra.Command {
 	}
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "require-ci")
 	cmd.MarkFlagsMutuallyExclusive("local-ci", "dry-run")
-	cmd.RunE = func(_ *cobra.Command, args []string) error { return deploy(ctx, *file, strings.Join(args, ""), o) }
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		return deploy(ctx, *file, strings.Join(args, ""), o, prompts(c))
+	}
 	return cmd
 }
 
-func deploy(ctx context.Context, file, project string, o deployOptions) error {
+func deploy(ctx context.Context, file, project string, o deployOptions, dialog dialogue) error {
 	c, e := load(file)
 	if e != nil {
 		return e
@@ -140,6 +142,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions) error {
 	targets, e := ciTargets(file, project, true, true)
 	if e != nil {
 		return e
+	}
+	if !o.dry && !o.offline {
+		if e = dialog.requirements(ctx, needsGit(targets), true); e != nil {
+			return e
+		}
 	}
 	temp, e := os.MkdirTemp("", "glx-deploy-")
 	if e != nil {
