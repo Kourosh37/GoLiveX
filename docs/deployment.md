@@ -4,7 +4,7 @@ Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local
 
 ## Starting without Docker files
 
-The preview expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Start with [glx analyze](analyze.md) in v0.6.0 to discover project requirements. Docker file generation and environment conversion are [planned in stages](project-preparation.md).
+The preview expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Start with [glx analyze](analyze.md) in v0.6.0 to discover project requirements. Use [glx dockerize](dockerize.md) for generation and verification. Environment conversion is [planned for v0.8.0](project-preparation.md).
 
 ## Project files
 

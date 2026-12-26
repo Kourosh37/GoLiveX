@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.6.0 development build implements [glx analyze](analyze.md). Commands for v0.7.0 through v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.7.0 development build implements [glx analyze](analyze.md) and [glx dockerize](dockerize.md). Commands for v0.8.0 and v0.9.0 are proposals. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -22,15 +22,13 @@ Verify stable output across repeated runs, correct attribution to each applicati
 
 ## v0.7.0 — Docker generation and verification
 
-Resume here after v0.6.0. Start with a disposable project without Docker files. Review [analysis limitations](analyze.md) and [the production Compose subset](deployment.md#project-files). Plan from structured facts and issues rather than parsing terminal output. A partial scan or ambiguous runtime needs review before generating an executable command.
+See the [Dockerization guide](dockerize.md) and `internal/dockerize/` for supported recipes. CLI orchestration, prerequisite approvals and verification live under `cmd/glx/`. Verify compatibility with the production Compose subset whenever changing generated files.
 
-`glx dockerize` should present a diff for a Dockerfile, .dockerignore, production Compose, glx-deploy.yaml and a value-free environment example. Offer development Compose separately. Preserve manual edits, require confirmation before replacement and avoid changes on a second identical run.
-
-Use framework-specific builds, layer caching, a non-root runtime where supported, durable data paths and health checks. Keep secrets outside image layers and build contexts. Verify generated files against the existing deployment schema.
-
-`glx dockerize --verify` should build and start disposable services with synthetic credentials and isolated data. Check startup, HTTP readiness, dependencies, persistence across restart and cleanup after failure or cancellation. Never connect test migrations to a configured production database.
+Regression checks include safe previews, no-op regeneration, manual edit protection, simulated package transactions and opt-in Docker integration. Keep verification on disposable services and synthetic data. Never connect test migrations to production.
 
 ## v0.8.0 — Environment import and readiness
+
+Resume here after v0.7.0. Review the generated .env.example, the analyzer's variable classifications and the existing [environment commands](deployment.md#environment-and-deployment). Keep secret values out of the structured analysis report.
 
 Extend the existing env commands with reviewed import from files such as .env.local and .env.production. Proposed entry points include `glx env import --from .env.production`, `glx env diff` and `glx deploy --env-file .env.production`. Make source selection explicit when several files exist.
 

@@ -40,7 +40,7 @@ The compact view limits each group and severity to eight items. A successful sca
 | Services | Database and cache clients, message queues, storage, scheduled work, migrations, health routes, file paths and network bindings. A development dependency may produce a signal. |
 | Containers | Dockerfile stages, base runtimes, exposure, user, commands, sensitive build inputs, Compose services, local includes, mounts, privileged access and selected glx-deploy.yaml references. Analysis does not run Compose or fully validate the deployment schema. |
 
-Static patterns can miss generated settings, computed key names, custom loaders, aliases and multiline constructs. Comments or example code may also match. Treat unsupported stacks as requiring review. Runtime verification and Docker file generation are [planned separately](project-preparation.md).
+Static patterns can miss generated settings, computed key names, custom loaders, aliases and multiline constructs. Comments or example code may also match. Treat unsupported stacks as requiring review. [Docker generation and verification](dockerize.md) use a separate command.
 
 ## Environment privacy
 
@@ -72,4 +72,4 @@ For example, list the blockers with jq.
 glx analyze --json | jq -r '.projects[] | .root as $root | .issues[] | select(.severity == "blocker") | [$root, .code, .advice] | @tsv'
 ```
 
-After reviewing your findings, follow the [deployment guide](deployment.md) to prepare the production files manually. Running analyze never writes them.
+After reviewing your findings, run [glx dockerize --dry-run](dockerize.md) or follow the [deployment guide](deployment.md) to prepare the production files manually. Running analyze never writes them.

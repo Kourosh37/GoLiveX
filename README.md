@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.6.0 development build adds [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.7.0 development build adds [Docker file generation and isolated verification](docs/dockerize.md) to [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -49,6 +49,9 @@ The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
 glx help                 # Explore the CLI
 glx analyze              # Inspect a project offline without running it
 glx analyze --verbose    # Show evidence and deployment recommendations
+glx dockerize --dry-run  # Preview Docker and deployment files
+glx dockerize --verify   # Verify a trusted app before writing files
+glx doctor --install     # Inspect prerequisites and offer installation
 glx ci init              # Generate glx-ci.yaml in a project
 glx ci                   # Run all configured checks in Docker
 glx init                 # Create golivex.yaml interactively
@@ -65,13 +68,13 @@ glx update               # Check GitHub and install a newer stable release
 glx uninstall            # Confirm removal of the user installation
 ```
 
-**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI and deployment may download images and dependencies. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
+**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI, verification and deployment may download images and dependencies. System installation has its own approval prompt. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
 
 Installers and updates show download progress in interactive terminals. For unattended removal use `glx uninstall --yes`. Project files stay intact. Linux and macOS keep the shared `~/.local/bin` PATH entry. Windows schedules removal of the executable and its dedicated user PATH entry on exit. Reopen your terminal afterward.
 
 ### Analyze a project
 
-Run `glx analyze ./my-app` before configuring a server. Inspect runtimes, frameworks, services, ports and missing environment keys. Nested manifests are discovered automatically. Use `--recursive` for additional entrypoints or `--json` for automation. See [coverage, limits and examples](docs/analyze.md). Analysis is read-only. Docker file generation is planned for v0.7.0.
+Run `glx analyze ./my-app` before configuring a server. Inspect runtimes, frameworks, services, ports and missing environment keys. Nested manifests are discovered automatically. Use `--recursive` for additional entrypoints or `--json` for automation. See [coverage, limits and examples](docs/analyze.md). Analysis is read-only. Next, review `glx dockerize --dry-run` and follow the [Dockerization guide](docs/dockerize.md) to generate and verify the project files.
 
 ### Local CI
 
@@ -154,8 +157,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.6.0 -m "GoLiveX v0.6.0"
-git push origin v0.6.0
+git tag -a v0.7.0 -m "GoLiveX v0.7.0"
+git push origin v0.7.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -199,13 +202,13 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-The next feature phase turns the [analysis report](docs/analyze.md) into [reviewable Docker files and isolated verification](docs/project-preparation.md).
+The next phase focuses on [environment import and production readiness](docs/project-preparation.md).
 
 | Version | Priority |
 | --- | --- |
 | v0.5.0 | [Compose deployment and environment management](docs/deployment.md) |
 | v0.6.0 | [Analyze projects](docs/analyze.md) and explain deployment blockers |
-| v0.7.0 | Generate Docker files and verify builds and startup in isolation |
+| v0.7.0 | [Generate and verify Docker files](docs/dockerize.md) with local prerequisite checks |
 | v0.8.0 | Import existing environment files and check production readiness |
 | v0.9.0 | Discover projects and coordinate resources, routing and dependencies on one host |
 | v0.10.0 | Transfer incremental changes and roll back compatible releases |
