@@ -1,6 +1,8 @@
-# Deployment preview for v0.12.0
+# Deployment preview for v0.13.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
+
+Use [server profiles](fleet.md) to target one host, deploy an environment group or promote verified images. Check `glx server current` before making changes. A project with `env_file` configured merges local runtime keys during deployment.
 
 ## Starting without Docker files
 

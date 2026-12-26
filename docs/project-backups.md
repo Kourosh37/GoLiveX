@@ -71,7 +71,7 @@ glx migrate backend --to destination.yaml --offline
 glx migrate --all --to new-server
 ```
 
-A short target name resolves to .golivex/servers/NAME.yaml next to the source workspace. Prepare and verify the destination before applying. GLX creates a source snapshot and relays the encrypted archive over two SSH connections through the client without saving a workstation copy. Both hosts need to be reachable from the client. The servers need no direct connection to each other. With disconnected networks, download the .glx file and carry it to the destination instead.
+A short target name resolves through the [server profile directory](fleet.md) at `.golivex/servers/NAME.yaml`. For example, preview a transfer with `glx migrate backend --server old-server --to new-server --dry-run`. Prepare and verify the destination before applying. GLX creates a source snapshot and relays the encrypted archive over two SSH connections through the client without saving a workstation copy. Both hosts need to be reachable from the client. The servers need no direct connection to each other. With disconnected networks, download the .glx file and carry it to the destination instead.
 
 Offline restoration imports images without registry pulls and rejects automatic TLS routes. Prepare the destination proxy and use manual, internal or HTTP routes. A conflicting manual certificate requires explicit reconciliation. Internal CA trust must be configured for the destination. Applications may still attempt network access. The source remains running and DNS is unchanged. Prevent duplicate workers or writes, check data and client routing, then cut traffic over deliberately. A failed multi-project move leaves already completed projects in place.
 

@@ -1,5 +1,7 @@
 # Production environments and readiness
 
+With [server profiles](fleet.md), local env commands default to the configured project file or `.env.ENVIRONMENT`. Deploy only imports local values when the project specifies `env_file` or the command supplies `--env-file`.
+
 Use a trusted project with `glx-deploy.yaml` and production Compose. Start with [Docker generation](dockerize.md) if those files are missing. Run `glx check` even before generation to see missing prerequisites.
 
 ## Prepare a runtime file

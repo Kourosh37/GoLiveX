@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.12.0 development build adds [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.13.0 development build adds [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -130,6 +130,24 @@ Paths resolve from the configuration directory. Give each service a distinct dir
 
 If only the server lacks internet access, configure [manual HTTPS](docs/offline-https.md) and use `glx deploy api --server-offline --resume`. Review changes with `glx diff api` and inspect history with `glx releases api`.
 
+### Multiple servers
+
+Register a profile from the current workspace for each target. Review inherited domains, project paths and SSH settings. Keep `.golivex/` and runtime environment files out of Git.
+
+```sh
+glx server add staging --host staging.example.org
+glx server add production --host prod.example.org --env-file api=.env.production
+glx server list
+glx server compare staging production api
+glx setup --server staging --dry-run
+glx server overview
+glx deploy api --env staging --dry-run
+glx deploy api --targets @production --dry-run
+glx promote api staging production --dry-run
+```
+
+See the [multi-server guide](docs/fleet.md) for setup, promotion prerequisites, failure handling and Caddy backend pools.
+
 ### Diagnostics
 
 Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
@@ -175,8 +193,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.12.0 -m "GoLiveX v0.12.0"
-git push origin v0.12.0
+git tag -a v0.13.0 -m "GoLiveX v0.13.0"
+git push origin v0.13.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -232,7 +250,7 @@ The next phase focuses on managing multiple hosts and environments.
 | v0.10.0 | [Offline HTTPS](docs/offline-https.md), [incremental transfers and compatible rollback](docs/releases.md) |
 | v0.11.0 | [Database operations](docs/databases.md), [service lifecycles, logs and monitoring](docs/services.md) |
 | v0.12.0 | [Encrypted project backups, recovery and migration between hosts](docs/project-backups.md) |
-| v0.13.0 | Manage multiple hosts and environments |
+| v0.13.0 | [Server profiles, environments, coordinated deployments and image promotion](docs/fleet.md) |
 | v0.14.0 | Advanced monitoring, resource history, uptime and alerts |
 | v0.15.0 | Server hardening, firewall and SSH access management, container and secret checks |
 | v0.16.0 | Interactive terminal dashboard for projects, hosts, live metrics and actions |

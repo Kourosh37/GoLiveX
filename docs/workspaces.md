@@ -1,5 +1,7 @@
 # Multiple projects on one host
 
+For projects on different hosts, use [server profiles and remote dependencies](fleet.md). Each profile has its own workspace, routes and SSH settings.
+
 Start with a workspace configuration from `glx init`. Put [deployment files](deployment.md) in each application directory. Keep [production secrets](environment.md) separate for every project.
 
 ## Discover and register projects
