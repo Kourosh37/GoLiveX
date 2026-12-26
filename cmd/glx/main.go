@@ -60,7 +60,7 @@ func root(ctx context.Context) *cobra.Command {
 	addReleaseCommands(r, ctx, &file)
 	addOperations(r, ctx, &file)
 	addSnapshots(r, ctx, &file)
-	r.AddCommand(reviewCommand(ctx, &file, "fix"), checkCommand(ctx, &file), dockerizeCommand(ctx), analyzeCommand(ctx), envCommand(ctx, &file), deployCommand(ctx, &file), ciCommand(ctx, &file), cfg, d, uninstallCommand(ctx), command("init", "Create a configuration interactively", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
+	r.AddCommand(reviewCommand(ctx, &file, "fix"), checkCommand(ctx, &file), dockerizeCommand(ctx), analyzeCommand(ctx), envCommand(ctx, &file), deployCommand(ctx, &file), ciCommand(ctx, &file), cfg, d, uninstallCommand(ctx), command("init", "Create a workspace with an existing key or first-time SSH password login", "init -c golivex.yaml", func() error { return initialize(ctx, file) }),
 		command("version", "Show the installed version offline", "version", func() error {
 			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 			return nil

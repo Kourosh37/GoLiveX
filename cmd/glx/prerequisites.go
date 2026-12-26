@@ -68,6 +68,10 @@ func (t toolsNeeded) names() []string {
 }
 func missingTools(ctx context.Context, need toolsNeeded) toolsNeeded {
 	fails := func(name string, args ...string) bool { _, err := probe(ctx, name, args...); return err != nil }
+	if need == (toolsNeeded{ssh: true}) {
+		_, err := exec.LookPath("ssh-keygen")
+		return toolsNeeded{ssh: err != nil || fails("ssh", "-V")}
+	}
 	absent := fails("docker", "--version")
 	t := toolsNeeded{docker: absent, compose: absent && need.compose, buildx: absent && need.buildx, git: need.git && fails("git", "--version"), ssh: need.ssh && fails("ssh", "-V")}
 	if !absent {
@@ -284,7 +288,11 @@ func (d dialogue) ensure(ctx context.Context, need toolsNeeded) error {
 	}
 	if t != (toolsNeeded{}) {
 		fmt.Fprintln(d.out, "Missing or unusable ·", strings.Join(t.names(), ", "))
-		fmt.Fprintln(d.out, "Docker builds the app and runs isolated checks. Git selects source files in a checkout. SSH is only needed for remote commands.")
+		if need == (toolsNeeded{ssh: true}) {
+			fmt.Fprintln(d.out, "Password setup requires ssh and ssh-keygen from the OpenSSH client.")
+		} else {
+			fmt.Fprintln(d.out, "Docker builds the app and runs isolated checks. Git selects source files in a checkout. SSH is only needed for remote commands.")
+		}
 		if t.docker || t.compose || t.buildx {
 			fmt.Fprintln(d.out, "Docker may start a privileged background service at boot, allocate disk for images and cache, create bridges and modify firewall rules.")
 			if runtime.GOOS != "linux" {
@@ -311,6 +319,9 @@ func (d dialogue) ensure(ctx context.Context, need toolsNeeded) error {
 		if after := missingTools(ctx, need); after != (toolsNeeded{}) {
 			return fmt.Errorf("still unavailable: %s. Finish installer prompts and reopen the terminal if PATH changed", strings.Join(after.names(), ", "))
 		}
+	}
+	if need == (toolsNeeded{ssh: true}) {
+		return nil
 	}
 	if e := localDocker(ctx); e != nil {
 		return fmt.Errorf("choose a local Docker context before verification: %w", e)

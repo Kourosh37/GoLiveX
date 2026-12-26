@@ -42,8 +42,12 @@ func identityPath(c config, file string) (string, error) {
 	return key, nil
 }
 
+func sshBase(c config, hostCheck string) []string {
+	return []string{"-F", "none", "-o", "StrictHostKeyChecking=" + hostCheck, "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-p", strconv.Itoa(c.Server.Port), "-l", c.Server.User}
+}
+
 func sshArgs(c config, file string, interactive bool) ([]string, error) {
-	args := []string{"-F", "none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "-p", strconv.Itoa(c.Server.Port), "-l", c.Server.User}
+	args := sshBase(c, "yes")
 	if interactive {
 		args = append(args, "-t")
 	} else {

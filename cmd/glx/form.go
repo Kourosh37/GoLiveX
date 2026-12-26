@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ func initialize(ctx context.Context, file string) error {
 	}
 	c.Server.User = "deploy"
 	port := "22"
+	var bootstrap bool
 	run := func(fields ...huh.Field) error {
 		groups := make([]*huh.Group, len(fields))
 		for i, f := range fields {
@@ -54,7 +56,6 @@ func initialize(ctx context.Context, file string) error {
 	if err = run(input("Project group", &c.Name).Validate(simple),
 		input("SSH host", &c.Server.Host).Validate(checkHost),
 		input("SSH username", &c.Server.User).Validate(simple),
-		input("SSH key path (optional, blank for default keys or agent)", &c.Server.Identity),
 		input("SSH port", &port).Validate(func(s string) error {
 			n, e := strconv.Atoi(s)
 			if e != nil || n < 1 || n > 65535 {
@@ -62,10 +63,21 @@ func initialize(ctx context.Context, file string) error {
 			}
 			return nil
 		}),
-		huh.NewSelect[string]().Title("Reverse proxy").Options(huh.NewOption("Caddy", "caddy"), huh.NewOption("None", "none")).Value(&c.Proxy.Type)); err != nil {
+		huh.NewSelect[bool]().Title("SSH authentication").Options(
+			huh.NewOption("Existing SSH key or agent", false),
+			huh.NewOption("First login with password · set up a dedicated key", true),
+		).Value(&bootstrap)); err != nil {
 		return err
 	}
 	c.Server.Port, _ = strconv.Atoi(port)
+	if !bootstrap {
+		if err = run(input("SSH key path (optional, blank for default keys or agent)", &c.Server.Identity)); err != nil {
+			return err
+		}
+	}
+	if err = run(huh.NewSelect[string]().Title("Reverse proxy").Options(huh.NewOption("Caddy", "caddy"), huh.NewOption("None", "none")).Value(&c.Proxy.Type)); err != nil {
+		return err
+	}
 	if c.Proxy.Type == "caddy" {
 		c.Proxy.HTTPS = "auto"
 		if err = run(input("Public domain", &c.Proxy.Domain).Validate(func(s string) error {
@@ -119,6 +131,32 @@ func initialize(ctx context.Context, file string) error {
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if bootstrap {
+		if err = c.validate(); err != nil {
+			return err
+		}
+		c.Server.Identity = bootstrapIdentity(c)
+		fmt.Printf("Target %s@%s:%d\nDedicated OpenSSH identity · %s\n", c.Server.User, c.Server.Host, c.Server.Port, c.Server.Identity)
+		fmt.Println("Create an Ed25519 key without a passphrase or reuse the existing pair. The private key stays on this computer.")
+		fmt.Println("OpenSSH may save a verified host fingerprint in known_hosts. Only the public key is added to the account's authorized_keys.")
+		var approved bool
+		if err = run(huh.NewConfirm().Title("Set up key access and verify the connection?").Affirmative("Continue").Negative("Cancel").Value(&approved)); err != nil {
+			return err
+		}
+		if !approved {
+			return errDeclined
+		}
+		d := dialogue{bufio.NewReader(os.Stdin), os.Stdout}
+		if err = d.ensure(ctx, toolsNeeded{ssh: true}); err != nil {
+			return err
+		}
+		if err = bootstrapSSH(ctx, c, file, os.Stdout); err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if err = create(file, c); err == nil {
 		fmt.Printf("✓ Created %s · %d service(s)\n", file, len(c.Projects))
