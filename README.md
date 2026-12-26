@@ -21,7 +21,7 @@
 
 ## Project status
 
-The v0.14.0 development build adds [monitoring history, uptime and alerts](docs/monitoring.md). It includes [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
+The v0.15.0 development build adds [security audits, deployment checks and guarded SSH and firewall changes](docs/security.md). It supports [monitoring history, uptime and alerts](docs/monitoring.md). It includes [server profiles, environment selection, multi-host deployment and promotion](docs/fleet.md). It supports [encrypted project backups, recovery and host migration](docs/project-backups.md). It includes [database backup, restore, SQL and seeds](docs/databases.md) and [service controls, logs and monitoring](docs/services.md). It supports [offline HTTPS and server preparation](docs/offline-https.md), [incremental transfers and rollback](docs/releases.md) and [multi-project workspaces](docs/workspaces.md) alongside [environment import and production readiness](docs/environment.md), [Docker generation and verification](docs/dockerize.md) and [offline project analysis](docs/analyze.md). Start with an existing checkout, even without Docker files. GoLiveX also supports [local CI](docs/local-ci.md), [Compose deployment and environments](docs/deployment.md), Ubuntu setup and Caddy management. Test deployment on a disposable host first.
 
 ## Install
 
@@ -160,6 +160,19 @@ glx observe enable --server staging --dry-run
 
 See [monitoring](docs/monitoring.md) for the optional server timer, alert thresholds, backup age checks and private HTTPS webhook.
 
+### Security
+
+```sh
+glx security audit --local
+glx security audit --server staging --strict
+glx security audit --all --json
+glx security permissions --server staging --dry-run
+glx security ssh --server staging --dry-run
+glx security status --server staging
+```
+
+Read [security and recovery](docs/security.md) before applying changes. SSH and UFW changes affect the entire host. Verify independent console access first. Use deployment policies to require private files and explicit container isolation.
+
 ### Diagnostics
 
 Local diagnostics report the platform, free disk space, Git, OpenSSH, Docker CLI, Compose and project paths. They skip daemon queries so a remote Docker context stays offline. A failed check returns a nonzero exit code.
@@ -186,7 +199,7 @@ glx server ssh         # Interactive OpenSSH session
 - Defaults are UTC, NTP, and 2 GiB of persistent swap on hosts below 4 GiB RAM with no active swap and more than 4 GiB free. Use `swap: off` to skip swap creation. Existing swap stays in place.
 - Setup can install Ubuntu Docker and Compose packages and enable the daemon. Adding missing JSON log limits (10 MiB, three files) **restarts Docker and can interrupt services**. Existing limits are preserved. Defaults apply to newly created containers. Use `log_rotation: false` to skip this step. With `docker: false` a working engine and Compose must already exist.
 - Setup creates the shared `glx-proxy` bridge, service directories, `images/`, `data/` and missing empty `.env` files. Existing application files are preserved. Use [glx deploy](docs/deployment.md) to activate a project after setup.
-- Security checks use local APT metadata and SSH defaults. They do not update packages, change login policies or open firewall ports.
+- `glx server security` uses local APT metadata and SSH defaults. It performs a read-only review. Explicit access changes use `glx security ssh` and `glx security firewall`.
 
 ### Caddy
 
@@ -205,8 +218,8 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v0.14.0 -m "GoLiveX v0.14.0"
-git push origin v0.14.0
+git tag -a v0.15.0 -m "GoLiveX v0.15.0"
+git push origin v0.15.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -264,7 +277,7 @@ The next phase focuses on managing multiple hosts and environments.
 | v0.12.0 | [Encrypted project backups, recovery and migration between hosts](docs/project-backups.md) |
 | v0.13.0 | [Server profiles, environments, coordinated deployments and image promotion](docs/fleet.md) |
 | v0.14.0 | [Resource history, health probes, uptime and incident notifications](docs/monitoring.md) |
-| v0.15.0 | Server hardening, firewall and SSH access management, container and secret checks |
+| v0.15.0 | [Server hardening, firewall and SSH access management, container and secret checks](docs/security.md) |
 | v0.16.0 | Interactive terminal dashboard for projects, hosts, live metrics and actions |
 | v0.17.0 | Performance and reliability, failure recovery, load tests and compatibility |
 | v1.0.0 | Stable public release |

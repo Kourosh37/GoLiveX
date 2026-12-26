@@ -1,4 +1,4 @@
-# Deployment preview for v0.14.0
+# Deployment preview for v0.15.0
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
@@ -46,7 +46,7 @@ services:
     volumes: ["./data/redis:/data"]
 ```
 
-Set either a build per service or a literal image. The context defaults to the project root and the Dockerfile path is relative to that context. Omit target for the final stage. Production Compose accepts only services with image, command list, restart, cpus, mem_limit, ports, volumes under ./data, environment map, env_file list containing .env, depends_on list and healthcheck with test list, interval, timeout and retries. GoLiveX owns networks and image tags. Use only public configuration in YAML and Dockerfiles. Never put secrets into commands or images.
+Set either a build per service or a literal image. The context defaults to the project root and the Dockerfile path is relative to that context. Omit target for the final stage. Production Compose accepts only services with image, command list, restart, cpus, mem_limit, [user, read_only, cap_drop, security_opt, pids_limit](security.md), ports, volumes under ./data, environment map, env_file list containing .env, depends_on list and healthcheck with test list, interval, timeout and retries. GoLiveX owns networks and image tags. Use only public configuration in YAML and Dockerfiles. Never put secrets into commands or images.
 
 For a separate frontend project serving the same domain, use a different remote root, a Compose service named web with its own image, and this deployment file.
 

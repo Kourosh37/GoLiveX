@@ -1,6 +1,6 @@
 # From a local project to production
 
-The v0.14.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
+The v0.15.0 development build includes [analysis](analyze.md), [Docker generation](dockerize.md) and [production readiness](environment.md). See [multi-project workspaces](workspaces.md) for dependency planning and host inventory. The [deployment guide](deployment.md) covers current deployment commands.
 
 ## v0.6.0 — Read-only project analysis
 
@@ -59,9 +59,12 @@ Review [profiles, promotion and backend failover](fleet.md). Compare environment
 
 Review [resource history, uptime and alert delivery](monitoring.md). Collect a sample, check service probes and set backup age limits before enabling the systemd timer.
 
+## v0.15.0 — Security
+
+Review [workspace security and guarded access changes](security.md). Audit locally, verify private files and test compatible container isolation before enforcing deployment checks. Rehearse server changes with an independent recovery console.
+
 ## Remaining milestones
 
-1. **v0.15.0** covers SSH and firewall hardening, permission checks, secrets and container isolation.
-2. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
-3. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
-4. **v1.0.0** targets a stable public release.
+1. **v0.16.0** brings an interactive terminal dashboard with host and project views, logs, metrics and operational commands.
+2. **v0.17.0** focuses on performance, compatibility, load and interruption testing and recovery.
+3. **v1.0.0** targets a stable public release.
