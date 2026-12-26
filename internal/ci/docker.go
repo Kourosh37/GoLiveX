@@ -152,6 +152,10 @@ func (d *engine) compose(args ...string) []string {
 }
 
 func (d *engine) prepare(ctx context.Context) (string, error) {
+	return d.resolve(ctx, false)
+}
+
+func (d *engine) resolve(ctx context.Context, inspectOnly bool) (string, error) {
 	endpoint, err := d.docker(ctx, "inspect", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 	if err != nil {
 		return "", err
@@ -162,7 +166,7 @@ func (d *engine) prepare(ctx context.Context) (string, error) {
 	if !strings.HasPrefix(endpoint, "unix://") && !strings.HasPrefix(endpoint, "npipe://") {
 		return "", errors.New("local CI requires a local Docker socket")
 	}
-	if d.p.Dockerfile != "" && !d.opts.Offline {
+	if d.p.Dockerfile != "" && !d.opts.Offline && !inspectOnly {
 		args := []string{"build", "-f", d.p.Dockerfile, "-t", d.runner.Image}
 		if d.p.Target != "" {
 			args = append(args, "--target", d.p.Target)
@@ -185,8 +189,8 @@ func (d *engine) prepare(ctx context.Context) (string, error) {
 			return "", e
 		}
 		if id == "" {
-			if d.opts.Offline {
-				return "", fmt.Errorf("offline: missing local image %s; prepare it online first", ref)
+			if d.opts.Offline || inspectOnly {
+				return "", fmt.Errorf("inspection: missing local image %s; prepare it online first", ref)
 			}
 			if _, e = d.docker(ctx, "Pull "+ref, "pull", ref); e != nil {
 				return "", e

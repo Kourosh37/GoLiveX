@@ -301,3 +301,41 @@ func Show(ctx context.Context, dir, action, id string) error {
 	return nil
 }
 func newID() string { return time.Now().UTC().Format("20060102T150405.000000000Z") }
+
+// Snapshot uses the exact CI file selection and fingerprint for deployment.
+func Snapshot(ctx context.Context, dir, dest string) (string, error) { return snapshot(ctx, dir, dest) }
+
+// RequireFull inspects local image IDs without building, pulling or starting a runner.
+func RequireFull(ctx context.Context, dir, work, source string, offline bool) error {
+	s, e := storage(dir)
+	if e != nil {
+		return e
+	}
+	records, e := s.records()
+	if e != nil {
+		return e
+	}
+	if len(records) == 0 || records[0].Source != source || records[0].Status != "passed" || !records[0].Full {
+		return fmt.Errorf("need latest full successful CI on this snapshot")
+	}
+	data, e := os.ReadFile(filepath.Join(work, File))
+	if e != nil {
+		return e
+	}
+	p, e := Parse(data)
+	if e != nil {
+		return e
+	}
+	d, e := newEngine(p, Options{Offline: offline}, &output{}, work, s.Key, source)
+	if e != nil {
+		return e
+	}
+	identity, e := d.resolve(ctx, true)
+	if e != nil {
+		return e
+	}
+	if identity != records[0].Environment {
+		return fmt.Errorf("CI images or execution mode changed")
+	}
+	return nil
+}
