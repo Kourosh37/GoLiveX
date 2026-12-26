@@ -144,12 +144,12 @@ glx proxy reload     # Validate first, then reload
 
 ## Publishing a release
 
-From a clean, reviewed main branch, push a new stable version tag. Use a unique tag for each release.
+Before tagging v0.5.0, complete the [remaining deployment checks](docs/deployment-handoff.md). Run these commands from a clean, reviewed main branch only when ready to publish.
 
 ```sh
 git push origin main
-git tag -a v0.4.0 -m "GoLiveX v0.4.0"
-git push origin v0.4.0
+git tag -a v0.5.0 -m "GoLiveX v0.5.0"
+git push origin v0.5.0
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
@@ -193,12 +193,20 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 
 ## Roadmap
 
-In development · [v0.5.0 preview](docs/deployment.md) · [original handoff](docs/deployment-handoff.md)
+The next priority after [v0.5.0 deployment verification](docs/deployment-handoff.md) is helping developers take an existing local application to production, starting with projects that have no Docker files.
 
-- [ ] **First deployment** — finish disposable SSH, cross-platform and TLS verification.
-- [x] **Server setup** — Docker installation, shared networks and Caddy with automatic HTTPS.
-- [ ] **Release management** — incremental transfers, deployment locks and rollback to compatible releases.
-- [ ] **Recovery** — database backups, restore verification and migration to a new host.
+| Version | Priority |
+| --- | --- |
+| v0.5.0 | Verify the [deployment preview](docs/deployment.md) on disposable hosts |
+| v0.6.0 | [Analyze projects](docs/project-preparation.md) and explain deployment blockers |
+| v0.7.0 | Generate Docker files and verify builds and startup in isolation |
+| v0.8.0 | Import existing environment files and check production readiness |
+| v0.9.0 | Discover projects and coordinate resources, routing and dependencies on one host |
+| v0.10.0 | Transfer incremental changes and roll back compatible releases |
+| v0.11.0 | Manage service lifecycles, logs and monitoring |
+| v0.12.0 | Back up, restore and migrate between hosts |
+| v0.13.0 | Manage multiple hosts and environments |
+| v1.0.0 | Stable public release |
 
 Have a deployment scenario you want GoLiveX to support? [Open an issue](https://github.com/Kourosh37/GoLiveX/issues) with your setup and expected workflow. Keep credentials, private keys and production data out of examples.
 

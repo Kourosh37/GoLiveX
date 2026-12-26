@@ -1,18 +1,24 @@
 # GoLiveX · Deployment engine handoff
 
-**Resume here after v0.4.0.** The next milestone is **v0.5.0**. This document records the proposed design and acceptance criteria. Deployment and environment commands have not been implemented at this checkpoint.
+## Current checkpoint
+
+The v0.5.0 preview at `8421282` implements deployment and environment commands. Read the [deployment guide](deployment.md) for current behavior and the [roadmap](../README.md#roadmap) for milestone priorities. The next feature phase is [read-only project analysis](project-preparation.md).
+
+The WhiteLand comparison, schema and initial engine are complete. Local checks covered the Go race suite, vet, Python tests, Docker integration, offline CI and six cross-builds. A temporary two-project fixture used real Docker with simulated SSH. Updating only the frontend preserved the backend environment, Compose file and active release. Caddy accepted a generated configuration.
+
+**Before publishing v0.5.0**, verify real SSH and noninteractive sudo on disposable hosts, ARM64 execution, cross-platform image transfer, public TLS and routed health checks. Exercise interruption and recovery against the checklist below. Keep the existing deploy clients operational. Do not deploy to production, run real migrations or publish a release as part of development.
 
 ## Starting a new session
 
-Open the GoLiveX checkout (`~/Desktop/GoLiveX` on the original workstation). Read this file, [README](../README.md) and [Local CI](local-ci.md). Check for changes since this handoff before coding.
+Read the [README](../README.md), [Local CI](local-ci.md) and the guide for the selected milestone. Check changes since the preview before coding.
 
 ```sh
 git status -sb
 git log -5 --oneline
-git diff --stat v0.4.0..HEAD
+git diff --stat 8421282..HEAD
 ```
 
-The baseline is tag `v0.4.0` at `6f092a1`. Start with a read-only comparison of both WhiteLand deploy clients, then implement the local deployment schema and planning tests. Keep the existing deploy clients operational until the new engine has been tested. Work in GoLiveX. Use disposable fixtures for integration tests. A request to implement the engine does not authorize deploying to production, running real migrations or publishing a release.
+The sections below preserve the original v0.5 design and acceptance criteria for verification. The preview implementation lives in `cmd/glx/deploy_config.go`, `deploy.go`, `env.go` and `remote/deploy.py`.
 
 ### Existing building blocks
 
@@ -88,12 +94,12 @@ deploy:
 
 Each remote project retains its own `/opt/<project>/{images/,data/,.env,docker-compose.yaml}`. Keep database and application state under `data/`. Empty directories created by setup do not imply a deployed release.
 
-## Decisions to settle before implementation
+## Design decisions to review against the preview
 
 - How to order dependent projects and handle failures after earlier projects succeed.
 - How to declare HTTP checks, route ownership, path-prefix behavior and migration retry safety.
 - How offline mode handles public TLS issuance or renewal by Caddy. Report any operation requiring network access before applying it.
-- Whether to reuse the existing WhiteLand chunk protocol now or begin with whole changed images. Fine-grained deltas and a user-facing rollback command are planned for v0.6.
+- Whether to reuse the existing WhiteLand chunk protocol now or begin with whole changed images. Fine-grained deltas and a user-facing rollback command are planned for v0.10.0.
 
 ## Verification and release
 
@@ -110,12 +116,4 @@ glx ci --offline  # requires a warm local cache
 scripts/build.sh v0.5.0
 ```
 
-Update README and add deployment examples. Commit in reviewable stages. Provide push and tag commands to the maintainer after verification. Do not tag this planning checkpoint as v0.5.0.
-
-## Later milestones
-
-- **v0.6.0** — incremental transfers and rollback.
-- **v0.7.0** — service lifecycle, logs and resource management.
-- **v0.8.0** — backup, restore and host migration.
-- **v0.9.0** — multiple hosts and environments.
-- **v1.0.0** — stable public release.
+Record the verification results and any remaining gaps. See the [release instructions](../README.md#publishing-a-release) for the maintainer commands. The [roadmap](../README.md#roadmap) tracks later versions.

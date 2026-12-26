@@ -2,6 +2,10 @@
 
 Use a disposable Ubuntu host prepared with `glx setup`. The client needs a local Linux Docker engine, Buildx with target support, recent Compose v2 with `config --no-env-resolution`, and the verified SSH access described in the [README](../README.md). Use compatible Docker image stores on both ends. The remote helper requires root or noninteractive sudo. Routed checks also need curl on the server.
 
+## Starting without Docker files
+
+The preview expects a production Compose definition and a Dockerfile for each local build. If you already have a project .env, skip init, check it with `glx env validate api` and review production values before pushing. Deploy reads the server copy. Automatic discovery, Docker file generation and environment conversion are [planned in stages](project-preparation.md).
+
 ## Project files
 
 Start with the README workspace and put these files alongside the API Dockerfile under `backend/`. This example assumes the application listens on port 8080, implements both endpoints, and has a Dockerfile stage named production.
@@ -95,4 +99,4 @@ Each project lock protects state checks and changes. Inspect `images/active.json
 
 ## Design notes
 
-Both WhiteLand clients compare missing image content, stage releases, journal changes and verify readiness. Their clean-HEAD policy, fixed deployment order, service names and database-specific backup and migration history do not generalize to every application. GoLiveX uses captured worktree inputs, whole missing images and explicit migration configuration. Block reuse and a rollback command remain planned for v0.6.
+Both WhiteLand clients compare missing image content, stage releases, journal changes and verify readiness. Their clean-HEAD policy, fixed deployment order, service names and database-specific backup and migration history do not generalize to every application. GoLiveX uses captured worktree inputs, whole missing images and explicit migration configuration. Block reuse and a rollback command are planned for v0.10.0.
