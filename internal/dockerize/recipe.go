@@ -161,12 +161,20 @@ func (p *Plan) recipe(f facts, files map[string]bool) error {
 		if tool == "npm" && files["package-lock.json"] {
 			line("RUN npm prune --omit=dev --ignore-scripts")
 		}
+		// Isolate the installed tree without losing native or generated modules.
+		next := f.has("framework", "Next.js") && build != ""
+		if next {
+			line("RUN rm -rf .next/cache && mkdir -p node_modules && mv node_modules /glx-node-modules")
+		}
 		from(base, "runtime")
 		if tool == "pnpm" || tool == "yarn" {
 			line("RUN corepack enable")
 			line("COPY --from=build --chown=1000:1000 /root/.cache/node/ /home/node/.cache/node/")
 		}
 		line("ENV NODE_ENV=production HOSTNAME=0.0.0.0")
+		if next {
+			line("COPY --link --from=build --chown=1000:1000 /glx-node-modules/ /app/node_modules/")
+		}
 		line("COPY --from=build --chown=1000:1000 /app/ /app/")
 		uid = "1000:1000"
 	case "python":
