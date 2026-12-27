@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="#project-status"><img alt="Status: v1.4.0" src="https://img.shields.io/badge/status-v1.4.0-62f3cf?style=flat-square&amp;labelColor=102c43"></a>
-  <a href="#commands"><img alt="CLI: glx" src="https://img.shields.io/badge/cli-glx-91d7ff?style=flat-square&amp;labelColor=102c43"></a>
-  <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-c4b5fd?style=flat-square&amp;labelColor=102c43"></a>
+  <a href="#project-status"><img alt="Status: v1.4.0" src="assets/badge-status.svg"></a>
+  <a href="#commands"><img alt="CLI: glx" src="assets/badge-cli.svg"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="assets/badge-license.svg"></a>
 </p>
 
 <p align="center">
