@@ -301,7 +301,7 @@ def candidate(text, req):
             paths = sites.setdefault(r["Domain"], {})
             check(r["Path"] not in paths, "Caddy route already owned by another project")
             identity = root + ("/" + r["Preview"] if r.get("Preview") else "")
-            alias = "glx-" + digest(identity + "/" + r["Service"])[:20]
+            alias = "glx-" + digest(identity + "/" + r["Service"])[:40]
             upstream = f'{alias}:{r["Port"]}'
             peers = r.get("Upstreams") or []
             if peers:

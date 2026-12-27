@@ -204,6 +204,9 @@ class DeploymentTest(unittest.TestCase):
         self.req["Routes"] = [dict(Domain="example.org", Service="app", Path="/", Port=80)]
         custom = "other.org {\n    respond 204\n}\n"
         first = deploy.candidate(custom, self.req)
+        # Go Compose aliases encode the first 20 SHA-256 bytes as 40 hex digits.
+        alias = deploy.digest(self.req["Root"] + "/app")[:40]
+        self.assertIn(f"reverse_proxy glx-{alias}:80", first)
         self.req.update(Root="/opt/other")
         with self.assertRaises(deploy.Failure):
             deploy.candidate(first, self.req)
