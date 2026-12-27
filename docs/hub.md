@@ -1,0 +1,69 @@
+# GoLiveX Hub
+
+Use an existing [workspace](workspaces.md) with a project and a trusted SSH connection. Set up a [server profile](fleet.md) first. Replace `iran` with its name or omit the flag for the selected profile. The CLI needs local Docker with Compose v2 for deployment. The target needs Ubuntu 22.04 or 24.04, Python 3 and the usual GoLiveX SSH privileges. Review setup prompts before approving changes.
+
+```sh
+glx app list
+glx app search git
+glx app info jitsi
+glx app browse --server iran
+glx app install forgejo --server iran
+glx app install forgejo --name team-git --server iran
+glx app admin team-git owner owner@example.org --server iran
+glx app install filebrowser --server iran
+glx app install jitsi --advertise-ip 192.0.2.10 --server iran
+glx app install rocketchat --domain chat.example.org --server iran
+glx app installed --server iran
+```
+
+The dashboard Actions menu opens the browser. Choose a unique lowercase instance name starting with a letter, up to 48 letters, digits or hyphens. The installer writes generated files below `.golivex/hub`, registers a workspace project and reserves `/opt/glx-INSTANCE` on the target. Each instance has its own data, Compose project, environment and release state. Keep generated files intact. Retry with the same options after correcting a failed prerequisite. Check [recovery](reliability.md) if a release is pending.
+
+With Caddy, configure DNS for each name under the profile domain or use `--domain`. Without a proxy, Forgejo and File Browser bind the web port to loopback. Forward the displayed port via SSH. Review published SSH and UDP ports in the host firewall.
+
+| App | Pinned release | First use and limits |
+|---|---|---|
+| [Forgejo](https://forgejo.org/docs/latest/admin/installation/docker/) | 15.0.4 | SQLite. Registration disabled. Create the first admin in a private terminal and change the temporary password. Git SSH has a separate TCP port. |
+| [File Browser](https://filebrowser.org/) | 2.61.2 | Read the initial admin password privately on the host with `docker compose logs web` in the instance directory. Rotate immediately. Only data/files maps to /srv. |
+| [Jitsi Meet](https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-docker/) | stable-10655 | HTTPS required. Replace the example IP with the reachable media address. Forward the assigned UDP port unchanged. Register a moderator using Prosody inside the prosody service. Guests can join. Test two clients across networks. TURN and STUN discovery are absent. |
+| [Rocket.Chat](https://docs.rocket.chat/docs/deploy-with-docker-docker-compose) | 9.1.2 | HTTPS required. Use glxadmin and ADMIN_PASS from the private server .env. Set a real email and rotate credentials. Single MongoDB 8.0.19 replica and private NATS. Check AVX on x86. Complete vendor registration and confirm air-gapped licensing before isolation. |
+
+All nine images have Linux amd64 and arm64 digest records. Runtime integration tests used amd64. A successful health check covers service readiness. It cannot certify media, delivery of email, license activation or external DNS.
+
+## Operations
+
+```sh
+glx app installed
+glx app import team-git
+glx app status team-git
+glx app config team-git
+glx app logs team-git
+glx app backup team-git --dry-run
+glx app update team-git
+glx app rollback team-git --to RELEASE_ID --dry-run
+glx app uninstall team-git
+```
+
+Use import on another workstation with the same server profile. Start, stop, restart, backup, restore and rollback forward to the existing project commands. Check [backup requirements](project-backups.md), take an application-consistent backup and rehearse restoration before upgrades. Update uses the embedded release. Rollback cannot undo database migrations. Uninstall removes managed containers and routes after approval and retains data, environment and the reservation. Keep at least one project in the workspace.
+
+## Disconnected targets
+
+```sh
+glx pack list
+glx pack prepare emergency --platform linux/amd64
+glx pack export emergency --platform linux/amd64 --include-runtime --server iran --dir ./bundle
+glx offline install --dir ./bundle --server iran --dry-run
+glx offline install --dir ./bundle --server iran
+glx setup --offline --server iran
+glx app install forgejo --offline --server iran
+```
+
+Use the target architecture. Runtime export queries the server and needs a matching Ubuntu container that can run locally. Without that flag export contains app images only. Keep the bundle private. See [offline HTTPS](offline-https.md) for certificates. Packs install sequentially. Review each instance after an interruption. Developer contains Forgejo, office includes File Browser and Rocket.Chat, communication includes Rocket.Chat and Jitsi, and emergency includes all four.
+
+## Updating app definitions
+
+Edit the versioned JSON in cmd/glx/hub. Record provenance, resource estimates, data ownership, health path, generated secret names and service definitions. Check upstream index, platform manifest and config hashes independently. Update internal/acquire/platforms.json. Run Go tests, then pre-load the images and run the Docker tests on a disposable machine.
+
+```sh
+GLX_TEST_DOCKER=1 go test ./cmd/glx -run Hub
+GLX_TEST_DOCKER=1 GLX_TEST_HUB=1 python3 -B -m unittest discover -s cmd/glx/remote
+```

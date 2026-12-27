@@ -1,0 +1,27 @@
+{
+  "docker.io": [
+    "docker.kernel.ir",
+    "hub.hamdocker.ir",
+    "docker.arvancloud.ir",
+    "docker.abrha.net",
+    "mirror2.chabokan.net",
+    "mirror-docker.runflare.com",
+    "docker-mirror.kargadan.ir",
+    "docker.iranserver.com",
+    "hub.atlantiscloud.ir",
+    "mirror.cdn.ir",
+    "docker-mirror.liara.ir"
+  ],
+  "ghcr.io": [
+    "ghcr-mirror.liara.ir"
+  ],
+  "quay.io": [
+    "quay-mirror.liara.ir"
+  ],
+  "registry.k8s.io": [
+    "k8s-mirror.liara.ir"
+  ],
+  "mcr.microsoft.com": [
+    "mcr-mirror.liara.ir"
+  ]
+}

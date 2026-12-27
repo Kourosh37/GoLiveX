@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"io"
 	"io/fs"
 	"os"
@@ -192,13 +193,20 @@ func (d *engine) resolve(ctx context.Context, inspectOnly bool) (string, error) 
 			if d.opts.Offline || inspectOnly {
 				return "", fmt.Errorf("inspection: missing local image %s; prepare it online first", ref)
 			}
-			if _, e = d.docker(ctx, "Pull "+ref, "pull", ref); e != nil {
+			if id, e = acquire.Resolve(ctx, acquire.Docker, ref, "", false, false); e != nil {
+				return "", e
+			}
+		} else {
+			id, e = d.docker(ctx, "inspect", "image", "inspect", "--format", "{{.Id}}", ref)
+			if e != nil {
 				return "", e
 			}
 		}
-		id, e = d.docker(ctx, "inspect", "image", "inspect", "--format", "{{.Id}}", ref)
-		if e != nil {
-			return "", e
+		for name, svc := range d.services {
+			if svc.Image == ref {
+				svc.Image = id
+				d.services[name] = svc
+			}
 		}
 		ids = append(ids, id)
 		if ref == d.runner.Image {

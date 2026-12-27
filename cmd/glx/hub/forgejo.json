@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "name": "forgejo",
+  "summary": "Git hosting with SQLite",
+  "license": "GPL-3.0-or-later",
+  "docs": "https://forgejo.org/docs/latest/admin/installation/docker/",
+  "port": 3000,
+  "memory": 512,
+  "disk": 2048,
+  "cpu": 1,
+  "notes": "Registration disabled. Create the first admin with glx app admin INSTANCE USER EMAIL. Git SSH uses a separate published TCP port. Back up /data before upgrades.",
+  "private": false,
+  "images": {
+    "web": {
+      "ref": "codeberg.org/forgejo/forgejo:15.0.4",
+      "digest": "sha256:9e14382433760127c87cb78c4dbc44b45abbb0c09c8479812c8e99b3dc893429",
+      "amd64": "sha256:28526dbf1dbdec32bb509d38a853c5d05d98bbb95e6cfefdd55a0aea9fa6bfb2",
+      "arm64": "sha256:fdb839d9b3edb2cfd87fdd36339c4f159b03783bc4e6fedaf21c4a1e68c6cc61",
+      "image": "codeberg.org/forgejo/forgejo@sha256:9e14382433760127c87cb78c4dbc44b45abbb0c09c8479812c8e99b3dc893429"
+    }
+  },
+  "services": {
+    "web": {
+      "image": "codeberg.org/forgejo/forgejo@sha256:9e14382433760127c87cb78c4dbc44b45abbb0c09c8479812c8e99b3dc893429",
+      "restart": "unless-stopped",
+      "ports": [
+        "0.0.0.0:auto:22/tcp"
+      ],
+      "volumes": [
+        "./data/git:/data"
+      ],
+      "environment": {
+        "FORGEJO__database__DB_TYPE": "sqlite3",
+        "FORGEJO__server__ROOT_URL": "@URL@/",
+        "FORGEJO__server__SSH_PORT": "@SSH@",
+        "FORGEJO__server__SSH_DOMAIN": "@HOST@",
+        "FORGEJO__service__DISABLE_REGISTRATION": "true",
+        "FORGEJO__security__INSTALL_LOCK": "true"
+      }
+    }
+  },
+  "check": "/api/healthz",
+  "generate": [],
+  "owners": {}
+}

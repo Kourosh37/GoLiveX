@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "name": "rocketchat",
+  "summary": "Rocket.Chat with authenticated MongoDB and private NATS",
+  "license": "MIT core, commercial enterprise features, MongoDB SSPL-1.0, NATS Apache-2.0",
+  "docs": "https://docs.rocket.chat/docs/deploy-with-docker-docker-compose",
+  "port": 3000,
+  "memory": 4096,
+  "disk": 8192,
+  "cpu": 2,
+  "notes": "Use glxadmin and ADMIN_PASS from the private server .env. Set a real email and rotate the password. Complete vendor registration. Air-gapped use depends on your plan and activation. Single MongoDB replica, no HA. Requires AVX on x86.",
+  "images": {
+    "web": {
+      "ref": "rocketchat/rocket.chat:9.1.2",
+      "digest": "sha256:1c6164e0587097b6942d4f4aae32150775cfa18d1b2508e24b195fca08a9cc4b",
+      "amd64": "sha256:d0f6e9a9d31198178bfb0ebdb8a0a4f60cc24b261424132e01191d3b5e470f18",
+      "arm64": "sha256:ca0a4ace016807128c2a82b170df45354b6ff44757cf0247bae7a40f93e88410",
+      "image": "rocketchat/rocket.chat@sha256:1c6164e0587097b6942d4f4aae32150775cfa18d1b2508e24b195fca08a9cc4b"
+    },
+    "nats": {
+      "ref": "library/nats:2.12.4-alpine",
+      "digest": "sha256:31c6ed3b2da61645aaa3ad9217b5a52b34b6ebd555ecb71259cd7723c59ae1ea",
+      "amd64": "sha256:a10e008495467f740bfaa354ef3e6cee8decfe44b9546638f7511e20066d46de",
+      "arm64": "sha256:726b57d39eb4902f3d70abab85078460bf0e8294feeabadf84ac014ab02918d4",
+      "image": "library/nats@sha256:31c6ed3b2da61645aaa3ad9217b5a52b34b6ebd555ecb71259cd7723c59ae1ea"
+    },
+    "mongo": {
+      "ref": "library/mongo:8.0.19",
+      "digest": "sha256:8283f525f029c21baacca6606287235abb1fe7be67aed13b066a261f99ded88f",
+      "amd64": "sha256:ada3705ef71064f2b828b3c8f1e0939b358e3ee5d2d29f58a4ac252a67a01398",
+      "arm64": "sha256:0d4b347d8400fbfad639301bde8b09e028194a4994c4b8f02ff34e02746f9d4d",
+      "image": "library/mongo@sha256:8283f525f029c21baacca6606287235abb1fe7be67aed13b066a261f99ded88f"
+    }
+  },
+  "services": {
+    "web": {
+      "image": "rocketchat/rocket.chat@sha256:1c6164e0587097b6942d4f4aae32150775cfa18d1b2508e24b195fca08a9cc4b",
+      "restart": "unless-stopped",
+      "environment": {
+        "ROOT_URL": "@URL@",
+        "PORT": "3000",
+        "DEPLOY_METHOD": "docker",
+        "DEPLOY_PLATFORM": "compose",
+        "MONGO_URL": "mongodb://glx:${MONGO_PASSWORD}@mongo:27017/rocketchat?authSource=admin&replicaSet=rs0",
+        "TRANSPORTER": "monolith+nats://nats:4222",
+        "ADMIN_USERNAME": "glxadmin",
+        "ADMIN_NAME": "Administrator",
+        "ADMIN_PASS": "${ADMIN_PASS}",
+        "ADMIN_EMAIL": "admin@@HOST@",
+        "REG_TOKEN": "${REG_TOKEN:-}",
+        "ROCKETCHAT_LICENSE": "${ROCKETCHAT_LICENSE:-}"
+      },
+      "depends_on": {
+        "mongo": {
+          "condition": "service_healthy"
+        },
+        "nats": {
+          "condition": "service_healthy"
+        }
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/info').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ],
+        "interval": "5s",
+        "timeout": "6s",
+        "retries": 36
+      }
+    },
+    "mongo": {
+      "image": "library/mongo@sha256:8283f525f029c21baacca6606287235abb1fe7be67aed13b066a261f99ded88f",
+      "restart": "unless-stopped",
+      "volumes": [
+        "./data/database:/data/db",
+        "./data/config:/data/configdb"
+      ],
+      "environment": {
+        "MONGO_INITDB_ROOT_USERNAME": "glx",
+        "MONGO_INITDB_ROOT_PASSWORD": "${MONGO_PASSWORD}"
+      },
+      "command": [
+        "bash",
+        "-ec",
+        "umask 077\nif [ ! -s /data/configdb/replica.key ]; then\n  openssl rand -base64 512 > /data/configdb/replica.tmp\n  chown mongodb:mongodb /data/configdb/replica.tmp\n  mv /data/configdb/replica.tmp /data/configdb/replica.key\nfi\nexec docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all --keyFile /data/configdb/replica.key"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--eval",
+          "const a=db.getSiblingDB(\"admin\");a.auth(\"glx\",process.env.MONGO_INITDB_ROOT_PASSWORD);if(!a.hello().setName){rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"mongo:27017\"}]});}quit(a.hello().isWritablePrimary&&a.hello().setName===\"rs0\"?0:1)"
+        ],
+        "interval": "5s",
+        "timeout": "6s",
+        "retries": 36
+      }
+    },
+    "nats": {
+      "image": "library/nats@sha256:31c6ed3b2da61645aaa3ad9217b5a52b34b6ebd555ecb71259cd7723c59ae1ea",
+      "restart": "unless-stopped",
+      "command": [
+        "-js",
+        "-sd",
+        "/data",
+        "-m",
+        "8222"
+      ],
+      "volumes": [
+        "./data/events:/data"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8222/healthz"
+        ],
+        "interval": "5s",
+        "timeout": "6s",
+        "retries": 36
+      }
+    }
+  },
+  "check": "/api/info",
+  "generate": [
+    "MONGO_PASSWORD",
+    "ADMIN_PASS"
+  ],
+  "https": true
+}

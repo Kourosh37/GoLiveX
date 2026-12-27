@@ -91,6 +91,14 @@ func capture(ctx context.Context, dir, dest string, manifest map[string]string) 
 			return "", err
 		}
 	}
+	// Embedded Hub inputs live under the ignored workspace state directory.
+	if hub := filepath.Dir(filepath.Dir(filepath.Dir(dir))); manifest != nil && filepath.Base(hub) == "hub" && filepath.Base(filepath.Dir(hub)) == ".golivex" {
+		for _, name := range []string{"compose.yaml", "glx-deploy.yaml"} {
+			if !contains(files, name) {
+				files = append(files, name)
+			}
+		}
+	}
 	if !contains(files, File) {
 		files = append(files, File)
 	}

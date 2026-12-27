@@ -1,0 +1,302 @@
+[
+  {
+    "Kind": "alpine",
+    "Provider": "Liara",
+    "Base": "https://linux-mirror.liara.ir/repository/alpine/",
+    "Probe": "v3.22/main/x86_64/APKINDEX.tar.gz"
+  },
+  {
+    "Kind": "alpine",
+    "Provider": "Runflare",
+    "Base": "https://mirror-linux.runflare.com/alpine/",
+    "Probe": "v3.22/main/x86_64/APKINDEX.tar.gz"
+  },
+  {
+    "Kind": "cargo",
+    "Provider": "IranServer",
+    "Base": "https://cargo.iranserver.com/repository/cargo/",
+    "Probe": "config.json"
+  },
+  {
+    "Kind": "composer",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/composer/",
+    "Probe": "packages.json"
+  },
+  {
+    "Provider": "IranServer",
+    "Base": "https://composer.iranserver.com/repository/composer/",
+    "Probe": "packages.json",
+    "Kind": "composer"
+  },
+  {
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/composer-jamko/",
+    "Probe": "packages.json",
+    "Kind": "composer"
+  },
+  {
+    "Kind": "composer",
+    "Provider": "Liara",
+    "Base": "https://package-mirror.liara.ir/repository/composer/",
+    "Probe": "packages.json"
+  },
+  {
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/composer/",
+    "Probe": "packages.json",
+    "Kind": "composer"
+  },
+  {
+    "Kind": "composer",
+    "Provider": "Runflare",
+    "Base": "https://mirror-composer.runflare.com/",
+    "Probe": "packages.json"
+  },
+  {
+    "Kind": "debian",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/debian/",
+    "Probe": "dists/bookworm/InRelease"
+  },
+  {
+    "Kind": "debian",
+    "Provider": "IranServer",
+    "Base": "https://mirror.iranserver.com/debian/",
+    "Probe": "dists/bookworm/InRelease"
+  },
+  {
+    "Kind": "debian",
+    "Provider": "Liara",
+    "Base": "https://linux-mirror.liara.ir/repository/debian/",
+    "Probe": "dists/bookworm/InRelease"
+  },
+  {
+    "Kind": "debian",
+    "Provider": "ParsPack",
+    "Base": "https://repo.abrha.net/debian/",
+    "Probe": "dists/bookworm/InRelease"
+  },
+  {
+    "Kind": "debian",
+    "Provider": "Runflare",
+    "Base": "https://mirror-linux.runflare.com/debian/",
+    "Probe": "dists/bookworm/InRelease"
+  },
+  {
+    "Kind": "docker-ce",
+    "Provider": "ParsPack",
+    "Base": "https://repo.abrha.net/docker/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "go",
+    "Provider": "IranServer",
+    "Base": "https://go.iranserver.com/repository/go/",
+    "Probe": "golang.org/x/sys/@v/list"
+  },
+  {
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/go-group/",
+    "Probe": "golang.org/x/sys/@v/list",
+    "Kind": "go"
+  },
+  {
+    "Kind": "go",
+    "Provider": "Liara",
+    "Base": "https://package-mirror.liara.ir/repository/go/",
+    "Probe": "golang.org/x/sys/@v/list"
+  },
+  {
+    "Kind": "go",
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/go/",
+    "Probe": "golang.org/x/sys/@v/list"
+  },
+  {
+    "Kind": "go",
+    "Provider": "Runflare",
+    "Base": "https://mirror-go.runflare.com/",
+    "Probe": "golang.org/x/sys/@v/list"
+  },
+  {
+    "Kind": "maven",
+    "Provider": "IranServer",
+    "Base": "https://maven.iranserver.com/repository/maven/",
+    "Probe": "junit/junit/4.13.2/junit-4.13.2.pom"
+  },
+  {
+    "Kind": "maven",
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/maven-central-group/",
+    "Probe": "junit/junit/4.13.2/junit-4.13.2.pom"
+  },
+  {
+    "Kind": "maven",
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/maven/",
+    "Probe": "junit/junit/4.13.2/junit-4.13.2.pom"
+  },
+  {
+    "Kind": "maven",
+    "Provider": "Runflare",
+    "Base": "https://mirror-maven.runflare.com/maven2/",
+    "Probe": "junit/junit/4.13.2/junit-4.13.2.pom"
+  },
+  {
+    "Kind": "node",
+    "Provider": "Runflare",
+    "Base": "https://mirror-nodejs.runflare.com/dist/",
+    "Probe": "index.json"
+  },
+  {
+    "Kind": "npm",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/npm/",
+    "Probe": "lodash/latest"
+  },
+  {
+    "Kind": "npm",
+    "Provider": "IranServer",
+    "Base": "https://npm.iranserver.com/repository/npm/",
+    "Probe": "lodash/latest"
+  },
+  {
+    "Kind": "npm",
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/npm-group/",
+    "Probe": "lodash/latest"
+  },
+  {
+    "Kind": "npm",
+    "Provider": "Liara",
+    "Base": "https://package-mirror.liara.ir/repository/npm/",
+    "Probe": "lodash/latest"
+  },
+  {
+    "Kind": "npm",
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/npm/",
+    "Probe": "lodash/latest"
+  },
+  {
+    "Provider": "Runflare",
+    "Base": "https://mirror-npm.runflare.com/",
+    "Probe": "lodash",
+    "Kind": "npm"
+  },
+  {
+    "Kind": "nuget",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/nuget/v3/",
+    "Probe": "index.json"
+  },
+  {
+    "Kind": "nuget",
+    "Provider": "IranServer",
+    "Base": "https://nuget.iranserver.com/repository/nuget/",
+    "Probe": "index.json"
+  },
+  {
+    "Kind": "nuget",
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/nuget-group/",
+    "Probe": "index.json"
+  },
+  {
+    "Kind": "nuget",
+    "Provider": "Liara",
+    "Base": "https://package-mirror.liara.ir/repository/nuget/",
+    "Probe": "index.json"
+  },
+  {
+    "Kind": "nuget",
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/nuget/",
+    "Probe": "index.json"
+  },
+  {
+    "Provider": "Runflare",
+    "Base": "https://mirror-nuget.runflare.com/v3/",
+    "Probe": "index.json",
+    "Kind": "nuget"
+  },
+  {
+    "Kind": "pypi",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/pypi/simple/",
+    "Probe": "pip/"
+  },
+  {
+    "Kind": "pypi",
+    "Provider": "IranServer",
+    "Base": "https://pypi.iranserver.com/repository/pypi/simple/",
+    "Probe": "pip/"
+  },
+  {
+    "Kind": "pypi",
+    "Provider": "Liara",
+    "Base": "https://package-mirror.liara.ir/repository/pypi/simple/",
+    "Probe": "pip/"
+  },
+  {
+    "Kind": "pypi",
+    "Provider": "ParsPack",
+    "Base": "https://mirror.abrha.net/repository/pypi/simple/",
+    "Probe": "pip/"
+  },
+  {
+    "Kind": "pypi",
+    "Provider": "Runflare",
+    "Base": "https://mirror-pypi.runflare.com/simple/",
+    "Probe": "pip/"
+  },
+  {
+    "Kind": "ruby",
+    "Provider": "IranServer",
+    "Base": "https://rubygems.iranserver.com/repository/rubygems/",
+    "Probe": "latest_specs.4.8.gz"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "Chabokan",
+    "Base": "https://mirror2.chabokan.net/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "IranServer",
+    "Base": "https://mirror.iranserver.com/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "Liara",
+    "Base": "https://linux-mirror.liara.ir/repository/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "MobinHost",
+    "Base": "https://mirror.mobinhost.com/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "ParsPack",
+    "Base": "https://repo.abrha.net/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "ubuntu",
+    "Provider": "Runflare",
+    "Base": "https://mirror-linux.runflare.com/ubuntu/",
+    "Probe": "dists/noble/InRelease"
+  },
+  {
+    "Kind": "yarn",
+    "Provider": "Kargadan",
+    "Base": "https://mirror.kargadan.ir/repository/yarn-group/",
+    "Probe": "lodash/latest"
+  }
+]

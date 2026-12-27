@@ -1,4 +1,5 @@
 """Deployment operations appended to host.py in the ephemeral SSH process."""
+import base64
 import contextlib
 import hashlib
 import http.client
@@ -162,9 +163,17 @@ def verify(root, file, images, checks):
             while True:
                 conn = http.client.HTTPConnection(ip, endpoint["Port"], timeout=3)
                 try:
-                    conn.request("GET", endpoint["Path"])
-                    if 200 <= conn.getresponse().status < 400:
-                        break
+                    if endpoint.get("WebSocket"):
+                        conn.request("GET", endpoint["Path"], headers={
+                            "Upgrade": "websocket", "Connection": "Upgrade",
+                            "Sec-WebSocket-Protocol": "xmpp", "Sec-WebSocket-Version": "13",
+                            "Sec-WebSocket-Key": base64.b64encode(secrets.token_bytes(16)).decode()})
+                        if conn.getresponse().status == 101:
+                            break
+                    else:
+                        conn.request("GET", endpoint["Path"])
+                        if 200 <= conn.getresponse().status < 400:
+                            break
                 except (OSError, http.client.HTTPException):
                     pass
                 finally:
@@ -907,6 +916,12 @@ def activate(root, req):
         record["Health"] = "failed"
         record["Duration"] = int(1000*(time.monotonic()-started))
         journal(root, record, "pending")
+        if not previous and not m and read(root/".glx-hub.json") and not record.get("PreviewActive"):
+            # First activation has an exclusive, previously unused Compose identity.
+            # Remove only its containers and network. Keep the environment and data.
+            compose(root, next_file, "down")
+            journal(root, record, "failed")
+            pending.unlink()
         if req.get("AutoRollback") and previous and record["Schema"] == previous.get("Schema") and not record.get("PreviewActive"):
             path = ready_for_restore(root, record, previous)
             restore(root, previous, path, req["Domain"])
@@ -974,6 +989,11 @@ def inventory(roots, full=False, retries=2):
                         continue
                     key = mapping["HostPort"] + "/" + target.split("/")[-1]
                     identity = owner + ":" + service + ":" + target if owner else "external/" + name
+                    # A media bridge may require identical external and internal UDP ports.
+                    if owner and key == target and target.endswith("/udp"):
+                        prior = owner + ":" + service + ":10000/udp"
+                        if reserved.get(prior) == key:
+                            identity = prior
                     if ports.get(key) not in (None, "host", identity):
                         identity = "multiple owners"
                     ports[key] = identity
@@ -1113,7 +1133,169 @@ def offline_install(req, stream):
     return {}
 
 
+def rank_sources(sources):
+    import concurrent.futures
+    def probe(ref):
+        host = ref.split("/")[0]
+        if "." not in host and ":" not in host:
+            host = "registry-1.docker.io"
+        conn = http.client.HTTPSConnection(host, timeout=4)
+        start = time.monotonic()
+        try:
+            conn.request("GET", "/v2/")
+            live = conn.getresponse().status in (200, 401)
+            return (not live, ref != sources[0], time.monotonic()-start)
+        except (OSError, http.client.HTTPException):
+            return (True, True, 5)
+        finally:
+            conn.close()
+    with concurrent.futures.ThreadPoolExecutor(12) as pool:
+        return [ref for _, ref in sorted(zip(pool.map(probe, sources), sources))]
+
+
+def hub_image(req):
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    sources = req["Hub"]["Sources"]
+    check(arch and sources and len(sources) <= 32, "Invalid image request")
+    for ref in sources:
+        if req["Offline"] and re.fullmatch("sha256:[0-9a-f]{64}", ref):
+            continue
+        check(re.fullmatch(r"[a-z0-9][a-z0-9.:_/-]*@sha256:[0-9a-f]{64}", ref)
+              and (ref.partition("@")[2] == sources[0].partition("@")[2] or
+                   (ref.startswith("docker-mirror.liara.ir/") and
+                    ref.partition("@")[2] == req["Hub"].get("Child"))), "Invalid digest")
+    for pull in ([False] if req["Offline"] else [False, True]):
+        if pull and len(sources) > 1:
+            sources = rank_sources(sources)
+        deadline = time.monotonic() + 720
+        for ref in sources:
+            if time.monotonic() >= deadline:
+                break
+            try:
+                if pull:
+                    docker("pull", "--platform", "linux/" + arch, ref, timeout=min(300, max(1, deadline-time.monotonic())))
+                row = docker("image", "inspect", "-f", "{{.Os}}/{{.Architecture}} {{.Id}}", ref, optional=True)
+                if row.startswith("linux/" + arch + " "):
+                    return dict(Images={"image": row.split()[1]})
+            except (Failure, subprocess.TimeoutExpired):
+                continue
+    return dict(Images={})
+
+
+def hub_inventory(base):
+    rows = []
+    for root in sorted(base.iterdir()):
+        if root.is_symlink() or not root.is_dir() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", root.name):
+            continue
+        try:
+            trusted(root, True)
+            trusted(root/"images", True)
+            metadata = read(root/".glx-hub.json")
+            active = read(root/"images"/"active.json")
+            if not active and not metadata:
+                continue
+            row = json.loads(metadata) if metadata else dict(Name=root.name)
+            record = json.loads(active or "{}")
+            state = "reserved"
+            if active:
+                file = root/"docker-compose.yaml"
+                state = "drift"
+                if digest(read(file)) == record["Compose"] and stamp(root/".env") == record["Env"]:
+                    state = "stopped or changed"
+                    try:
+                        verify(root, file, record["Images"], [])
+                        state = "running"
+                    except Failure:
+                        pass
+            if read(root/"images"/"pending.json"):
+                state = "pending"
+            if metadata and not active and (root/"images"/"uninstalled.json").is_file():
+                state = "uninstalled"
+            rows.append(dict(row, Root=str(root), Status=state, Revision=record.get("Release", ""), Bindings=record.get("Bindings", {})))
+        except (OSError, ValueError, KeyError, Failure, RuntimeError):
+            rows.append(dict(Name=root.name, Root=str(root), Status="unverified"))
+    return dict(Instances=rows)
+
+
+def hub_manage(req, base=Path("/opt")):
+    action = req["Action"]
+    trusted(base, True)
+    if action == "hub-list":
+        return hub_inventory(base)
+    if action == "hub-runtime":
+        return dict(Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
+                                 and docker("info", "-f", "{{.ServerVersion}}", optional=True)
+                                 and (not req["Domain"] or container())))
+    h = req["Hub"]
+    check(re.fullmatch("[a-z][a-z0-9-]{0,47}", h["Name"]) and
+          re.fullmatch("[a-z][a-z0-9-]{0,47}", h["App"]), "Invalid Hub identity")
+    root = base/("glx-" + h["Name"])
+    marker = root/".glx-hub.json"
+    identity = {k: h[k] for k in ("App", "Name", "Domain", "IP")}
+    with lock(base, wait=True):
+        trusted(root, True)
+        if not root.exists():
+            check(action == "hub-init", "Unknown Hub instance")
+            if stats()[1] < h["Memory"] << 20 or shutil.disk_usage(base).free < h["Disk"] << 20 or os.cpu_count() < h["CPU"]:
+                raise Failure("Insufficient resources for " + h["Name"])
+            with tempfile.TemporaryDirectory(dir=base) as tmp:
+                stage = Path(tmp)/"project"
+                stage.mkdir(mode=0o750)
+                write(stage/".glx-hub.json", json.dumps(identity))
+                for sub in ("images", "data"):
+                    (stage/sub).mkdir(mode=0o750)
+                write(stage/".env", "")
+                for folder, uid in (h.get("Owners") or {}).items():
+                    check(re.fullmatch("[a-z0-9_-]+", folder) and 0 < uid < 65536, "Unsafe data directory")
+                    dest = stage/"data"/folder
+                    dest.mkdir(mode=0o700)
+                    os.chown(dest, uid, uid)
+                stage.rename(root)
+        check(json.loads(read(marker) or "{}") == identity, "Directory or instance already belongs to another deployment")
+        with lock(root):
+            trusted(root/"images", True)
+            if action == "hub-init":
+                return {}
+            check(action in ("hub-remove", "hub-admin"), "Invalid Hub action")
+            check(not read(root/"images"/"pending.json"), "Resolve pending release first")
+            active = root/"images"/"active.json"
+            record = json.loads(read(active) or "{}")
+            check(record.get("Release", "") == h.get("Revision", ""), "Release changed during approval")
+            if action == "hub-admin":
+                check(record and h["App"] == "forgejo" and
+                      re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", h["Username"]) and
+                      re.fullmatch(r"[^\s@-][^\s@]*@[^\s@]+", h["Email"]), "Invalid Git administrator")
+                file = root/"docker-compose.yaml"
+                check(digest(read(file)) == record["Compose"] and stamp(root/".env") == record["Env"],
+                      "Deployment drift. Review before creating an administrator")
+                verify(root, file, record["Images"], [])
+                result = compose(root, file, "exec", "-T", "--user", "git", "web", h["App"],
+                                 "admin", "user", "create", "--username", h["Username"],
+                                 "--email", h["Email"], "--admin", "--random-password",
+                                 "--must-change-password=true")
+                return dict(Report=result.splitlines())
+            if record:
+                file = root/"docker-compose.yaml"
+                check(digest(read(file)) == record["Compose"] and stamp(root/".env") == record["Env"],
+                      "Deployment drift. Review before uninstall")
+                if record.get("Routes"):
+                    proxy_change(dict(Root=str(root), Routes=[], Domain=req["Domain"]))
+                try:
+                    compose(root, file, "down")
+                except Exception:
+                    if record.get("Routes"):
+                        proxy_change(dict(Root=str(root), Routes=record["Routes"], Domain=req["Domain"]))
+                    raise
+                active.replace(root/"images"/"uninstalled.json")
+                file.replace(root/"images"/"uninstalled.yaml")
+            return {}
+
+
 def dispatch(req, stream):
+    if req["Action"] == "hub-image":
+        return hub_image(req)
+    if req["Action"].startswith("hub-"):
+        return hub_manage(req)
     if req["Action"] == "adopt":
         return adopt_action(req["Adopt"])
     if req["Action"] == "security":

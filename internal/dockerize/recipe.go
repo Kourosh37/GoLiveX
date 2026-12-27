@@ -3,6 +3,7 @@ package dockerize
 import (
 	"errors"
 	"fmt"
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"maps"
 	"path"
 	"regexp"
@@ -62,7 +63,8 @@ func (p *Plan) recipe(f facts, files map[string]bool) error {
 			deps += " go.sum"
 		}
 		line("COPY " + deps + " ./")
-		line("RUN go mod download")
+		line("ARG GLX_PUBLIC_PACKAGES=0")
+		line("RUN go mod download || (test \"$GLX_PUBLIC_PACKAGES\" = 1 && GOPROXY='" + strings.Join(acquire.Bases("go"), "|") + "' go mod download && go mod verify)")
 		line("COPY . .")
 		line("RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -o /server " + target)
 		from("debian:bookworm-slim", "runtime")
@@ -120,7 +122,12 @@ func (p *Plan) recipe(f facts, files map[string]bool) error {
 			}
 		}
 		line("COPY " + deps + " ./")
-		line("RUN " + install)
+		if install == "npm ci" {
+			line("ARG GLX_PUBLIC_PACKAGES=0")
+			line("RUN npm ci || (test \"$GLX_PUBLIC_PACKAGES\" = 1 && for repo in " + strings.Join(acquire.Bases("npm"), " ") + "; do npm ci --fetch-retries=1 --no-audit --registry=$repo && exit 0; done; exit 1)")
+		} else {
+			line("RUN " + install)
+		}
 		line("COPY . .")
 		build := f.first("script", "build:production", "build:prod", "build", "generate")
 		if build != "" {
@@ -169,7 +176,8 @@ func (p *Plan) recipe(f facts, files map[string]bool) error {
 		line("ENV PATH=/opt/venv/bin:$PATH")
 		if files["requirements.txt"] {
 			line("COPY requirements.txt ./")
-			line("RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt")
+			line("ARG GLX_PUBLIC_PACKAGES=0")
+			line("RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt || (test \"$GLX_PUBLIC_PACKAGES\" = 1 && for repo in " + strings.Join(acquire.Bases("pypi"), " ") + "; do pip install --retries 1 --require-hashes --index-url $repo -r requirements.txt && exit 0; done; exit 1)")
 		}
 		line("COPY . .")
 		if !files["requirements.txt"] && (files["pyproject.toml"] || files["setup.py"]) {

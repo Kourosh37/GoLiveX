@@ -18,6 +18,7 @@ import (
 
 type buildSpec struct{ Context, Dockerfile, Target string }
 type endpoint struct {
+	WebSocket             bool     `yaml:"websocket,omitempty" json:",omitempty"`
 	Upstreams             []string `yaml:"upstreams,omitempty" json:",omitempty"`
 	Balance               string   `yaml:"balance,omitempty" json:",omitempty"`
 	HealthPath            string   `yaml:"health_path,omitempty" json:",omitempty"`
@@ -222,6 +223,9 @@ func parseProject(dir, domain string, owners map[string]bool, proj project) (dep
 	for i, x := range append(append([]endpoint{}, d.Routes...), d.Checks...) {
 		if !has(x.Service) || len(p.Services[x.Service].Labels) > 0 || x.Port < 1 || x.Port > 65535 || !routePath.MatchString(x.Path) || path.Clean(x.Path) != x.Path {
 			return d, p, errors.New("invalid HTTP endpoint")
+		}
+		if x.WebSocket && i < len(d.Routes) {
+			return d, p, errors.New("websocket probes belong in checks")
 		}
 		if e := validatePool(x, i < len(d.Routes)); e != nil {
 			return d, p, e

@@ -252,6 +252,11 @@ func addFleet(root *cobra.Command, ctx context.Context, file *string) {
 	wrapAll(monitor, fleetStatus(ctx, file, true))
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		explicit := cmd.Flags().Changed("server") || cmd.Flags().Changed("env")
+		if cmd.Parent() != nil && (cmd.Parent().Name() == "app" || cmd.Parent().Name() == "pack") {
+			if cmd.DisableFlagParsing || !explicit && slices.Contains([]string{"list", "info", "search", "prepare"}, cmd.Name()) {
+				return nil
+			}
+		}
 		all, _ := cmd.Flags().GetBool("all")
 		multi := cmd.Flags().Changed("targets") || all && (cmd == status || cmd == monitor || cmd.Parent() != nil && (cmd.Parent().Name() == "observe" || cmd.Parent().Name() == "security"))
 		admin := cmd.Parent() == parent && slices.Contains([]string{"add", "edit", "list", "current", "use", "remove", "compare", "overview"}, cmd.Name()) || cmd.Name() == "promote"
@@ -267,7 +272,7 @@ func addFleet(root *cobra.Command, ctx context.Context, file *string) {
 			}
 			return nil
 		}
-		if cmd.Parent() == root && slices.Contains([]string{"version", "init", "update", "uninstall", "analyze", "dockerize", "scan", "help"}, cmd.Name()) {
+		if cmd.Parent() == root && slices.Contains([]string{"mirrors", "version", "init", "update", "uninstall", "analyze", "dockerize", "scan", "help"}, cmd.Name()) {
 			if explicit {
 				return errors.New("this local command does not use a server profile")
 			}

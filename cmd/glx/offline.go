@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/spf13/cobra"
 	"io"
 	"os"
@@ -223,15 +224,31 @@ func downloadBundle(ctx context.Context, file, dir string, images []string) erro
 	if e = localDocker(ctx); e != nil {
 		return e
 	}
-	for _, ref := range images {
+	for idx, ref := range images {
 		if !imageRef.MatchString(ref) {
 			return errors.New("invalid image reference")
 		}
-		cmd := exec.CommandContext(ctx, "docker", "pull", "--platform", state.Platform, ref)
-		cmd.Stdout = os.Stderr
-		cmd.Stderr = os.Stderr
-		if e = cmd.Run(); e != nil {
-			return e
+		if strings.HasPrefix(ref, "sha256:") {
+			if imageID(ctx, ref, state.Platform) != ref {
+				return fmt.Errorf("missing %s image %s", state.Platform, ref)
+			}
+			continue
+		}
+		source := ref
+		if ref == "caddy:2-alpine" && imageID(ctx, ref, state.Platform) == "" {
+			source = caddyPinned
+		}
+		id, err := acquire.Resolve(ctx, acquire.Docker, source, state.Platform, publicImage(source), false)
+		if err != nil {
+			return err
+		}
+		if source != ref {
+			if _, err = dockerOutput(ctx, "image", "tag", id, ref); err != nil {
+				return err
+			}
+		}
+		if strings.Contains(ref, "@sha256:") {
+			images[idx] = id
 		}
 	}
 	tmp, e := os.MkdirTemp("", "glx-debs-")
@@ -240,12 +257,35 @@ func downloadBundle(ctx context.Context, file, dir string, images []string) erro
 	}
 	defer os.RemoveAll(tmp)
 	name := "glx-debs-" + strings.ToLower(rand.Text())
+	base := map[string]string{
+		"22.04": "library/ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f",
+		"24.04": "library/ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
+	}
+	id, err := acquire.Resolve(ctx, acquire.Docker, base[state.Ubuntu], state.Platform, true, false)
+	if err != nil {
+		return err
+	}
 	script := `set -eu
 mkdir -p /tmp/bundle/partial
-apt-get update
-apt-get --download-only --yes --no-install-recommends -o Dir::Cache::archives=/tmp/bundle install docker.io docker-compose-v2 curl ca-certificates systemd-timesyncd
+fetch() {
+ apt-get "$@" -o Acquire::Retries=1 -o APT::Update::Error-Mode=any update &&
+ apt-get "$@" --download-only --yes --no-install-recommends -o Dir::Cache::archives=/tmp/bundle install docker.io docker-compose-v2 curl ca-certificates systemd-timesyncd
+}
+fetch && exit 0
+. /etc/os-release
+for base do
+ for suffix in '' -updates -security; do
+  echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $base $VERSION_CODENAME$suffix main restricted universe multiverse"
+ done >/tmp/ubuntu.list
+ fetch -o Dir::Etc::sourcelist=/tmp/ubuntu.list -o Dir::Etc::sourceparts=- && exit 0
+done
+exit 1
 `
-	cmd := exec.CommandContext(ctx, "docker", "run", "--name", name, "--platform", state.Platform, "--pull", "always", "--security-opt", "no-new-privileges", "ubuntu:"+state.Ubuntu, "sh", "-ec", script)
+	args := []string{"run", "--name", name, "--platform", state.Platform, "--pull", "never", "--security-opt", "no-new-privileges", id, "sh", "-ec", script, "bundle"}
+	if state.Platform == "linux/amd64" {
+		args = append(args, acquire.Bases("ubuntu")...)
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	defer func() {

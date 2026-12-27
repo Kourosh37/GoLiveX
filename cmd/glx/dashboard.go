@@ -36,6 +36,7 @@ var dashboardActions = []struct {
 	{"Preview rollback", []string{"rollback", "%", "--dry-run"}, false},
 	{"Roll back project", []string{"rollback", "%"}, true},
 	{"Back up project", []string{"backup", "%"}, true},
+	{"GoLiveX Hub · browse, search, install and prepare packs", []string{"app", "browse"}, true},
 }
 
 type dashTarget struct {
@@ -246,6 +247,15 @@ func (m *dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updated = time.Now().Format("15:04:05")
 		m.note = ""
 	case dashDone:
+		if v.err == nil && dashboardActions[m.choice].args[0] == "app" {
+			t, _ := m.selectTarget()
+			if c, e := load(t.path); e == nil {
+				t.cfg = c
+				t.projects = slices.Sorted(maps.Keys(c.Projects))
+				m.targets[m.host] = t
+				m.project = 0
+			}
+		}
 		m.note = "Command finished · " + dashboardActions[m.choice].title
 		if v.err != nil {
 			m.note = "Command stopped · " + v.err.Error()

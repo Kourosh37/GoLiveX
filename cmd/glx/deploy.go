@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/Kourosh37/GoLiveX/internal/ci"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
@@ -54,6 +55,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	Instances                                 []hubRequest
 	Findings                                  []securityFinding
 	Observations                              []json.RawMessage
 	Commit                                    string
@@ -91,6 +93,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Hub                                                           *hubRequest             `json:",omitempty"`
 	ExternalNetworks                                              []string                `json:",omitempty"`
 	Adopt                                                         *adoptRequest           `json:",omitempty"`
 	Adoption                                                      string                  `json:",omitempty"`
@@ -462,6 +465,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		return e
 	}
 	for _, j := range jobs {
+		hubPorts(j)
 		if e = j.validateCompose(ctx); e != nil {
 			return fmt.Errorf("%s: %w", j.name, e)
 		}
@@ -480,6 +484,22 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 				o.batch.planned[j.name] = token
 			} else if o.batch.planned[j.name] != token {
 				return errors.New("project, environment or server changed after preflight")
+			}
+		}
+		if o.offline {
+			for name, svc := range j.stack.Services {
+				if publicImage(svc.Image) && !knownID(svc.Image, j.state.Platform, j.state.Images[name]) {
+					id, err := remoteCached(ctx, s, svc.Image, j.state.Platform)
+					if err != nil {
+						return err
+					}
+					if id != "" {
+						if j.state.Images == nil {
+							j.state.Images = map[string]string{}
+						}
+						j.state.Images[name] = id
+					}
+				}
 			}
 		}
 		if e = j.plan(ctx, o); e != nil {
@@ -728,6 +748,15 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 			continue
 		}
 		id := imageID(ctx, ref, st.Platform)
+		if id == "" && !build && strings.Contains(ref, "@sha256:") {
+			id, _ = acquire.Resolve(ctx, acquire.Docker, ref, st.Platform, publicImage(ref), true)
+			if id == "" && o.offline && st.Images[name] != "" && knownID(ref, st.Platform, st.Images[name]) {
+				id = st.Images[name]
+			}
+		}
+		if id != "" && publicImage(ref) && !knownID(ref, st.Platform, id) {
+			return fmt.Errorf("unexpected image identity for %s", ref)
+		}
 		if id == "" && o.offline {
 			return fmt.Errorf("offline: missing %s image %s", st.Platform, ref)
 		}
@@ -798,6 +827,9 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 				continue
 			}
 			args := []string{"buildx", "build", "--builder", "default", "--load", "--platform", j.state.Platform, "-t", ref, "-f", filepath.Join(j.work, b.Context, b.Dockerfile)}
+			if os.Getenv("GLX_PUBLIC_PACKAGES") == "1" {
+				args = append(args, "--build-arg", "GLX_PUBLIC_PACKAGES=1")
+			}
 			if b.Target != "" {
 				args = append(args, "--target", b.Target)
 			}
@@ -808,9 +840,34 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 		} else if j.req.Images[name] != "" {
 			continue
 		} else {
-			if _, e := dockerOutput(ctx, "pull", "--platform", j.state.Platform, ref); e != nil {
+			public := publicImage(ref)
+			sources := acquire.Sources(ref, public, j.state.Platform)
+			if public {
+				cached, e := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, j.state.Platform)}, Offline: true}, nil)
+				if e != nil {
+					return e
+				}
+				if id := cached.Images["image"]; knownID(ref, j.state.Platform, id) {
+					j.req.Images[name] = id
+					continue
+				}
+			}
+			id, e := acquire.Resolve(ctx, acquire.Docker, ref, j.state.Platform, public, j.cachedOnly)
+			if e != nil && public && !j.req.Offline {
+				remote, err := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, j.state.Platform)}}, nil)
+				if err == nil && knownID(ref, j.state.Platform, remote.Images["image"]) {
+					id = remote.Images["image"]
+					e = nil
+				}
+			}
+			if e != nil {
 				return e
 			}
+			if public && !knownID(ref, j.state.Platform, id) {
+				return fmt.Errorf("unexpected image identity for %s", ref)
+			}
+			j.req.Images[name] = id
+			continue
 		}
 		id := imageID(ctx, ref, j.state.Platform)
 		if id == "" {
@@ -922,4 +979,32 @@ func (j *job) apply(ctx context.Context, s connection, file string, c config) er
 	req.Commit = j.commit
 	_, e := s.call(ctx, "activate", req, nil)
 	return e
+}
+
+func remoteCached(ctx context.Context, s connection, ref, platform string) (string, error) {
+	sources := acquire.Sources(ref, true, platform)
+	if child := acquire.PlatformDigest(ref, platform); child != "" {
+		sources = append(sources, child)
+	}
+	for _, app := range catalog {
+		for _, i := range app.Images {
+			if i.Image == ref {
+				sources = append(sources, i.Digest)
+				if platform == "linux/amd64" {
+					sources = append(sources, i.Amd64)
+				} else {
+					sources = append(sources, i.Arm64)
+				}
+			}
+		}
+	}
+	st, e := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, platform)}, Offline: true}, nil)
+	if e != nil {
+		return "", e
+	}
+	id := st.Images["image"]
+	if !knownID(ref, platform, id) {
+		return "", nil
+	}
+	return id, nil
 }

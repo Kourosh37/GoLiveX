@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"io"
 	"maps"
 	"os"
@@ -225,7 +226,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 			return e
 		}
 		for _, image := range missing {
-			if e = s.run(ctx, true, "pull", image); e != nil {
+			if _, e = acquire.Resolve(ctx, acquire.Docker, image, "", false, false); e != nil {
 				return fmt.Errorf("pull %s: %w", image, e)
 			}
 		}
@@ -233,6 +234,9 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 
 	defer func() { err = errors.Join(err, s.cleanup()) }()
 	args := []string{"buildx", "build", "--progress=rawjson", "--builder", "default", "--load", "--tag", s.id}
+	if g.network && os.Getenv("GLX_PUBLIC_PACKAGES") == "1" {
+		args = append(args, "--build-arg", "GLX_PUBLIC_PACKAGES=1")
+	}
 	if !g.network {
 		args = append(args, "--network=none")
 	} else {

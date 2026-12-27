@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/spf13/cobra"
 )
 
@@ -70,7 +71,11 @@ func sshArgs(c config, file string, interactive bool) ([]string, error) {
 	return append(args, "--", c.Server.Host), nil
 }
 
+const caddyPinned = "library/caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+
 type request struct {
+	CaddySources                   []string
+	UbuntuMirrors                  []string
 	Offline                        bool
 	HTTPS                          string
 	Action, Domain, Timezone, Swap string
@@ -80,7 +85,7 @@ type request struct {
 
 func makeRequest(c config, action string) request {
 	opts := c.Server.Setup
-	r := request{HTTPS: c.Proxy.HTTPS, Action: action, Domain: c.Proxy.Domain, Timezone: opts.Timezone, Swap: opts.Swap, Docker: opts.Docker == nil || *opts.Docker, Rotation: opts.LogRotation == nil || *opts.LogRotation}
+	r := request{CaddySources: acquire.Sources(caddyPinned, true), UbuntuMirrors: acquire.Bases("ubuntu"), HTTPS: c.Proxy.HTTPS, Action: action, Domain: c.Proxy.Domain, Timezone: opts.Timezone, Swap: opts.Swap, Docker: opts.Docker == nil || *opts.Docker, Rotation: opts.LogRotation == nil || *opts.LogRotation}
 	if r.Timezone == "" {
 		r.Timezone = "UTC"
 	}
@@ -120,6 +125,9 @@ func executeHost(ctx context.Context, args []string, user string, req request, w
 }
 
 func runRemote(ctx context.Context, file, action string, dry, yes bool, offline ...bool) error {
+	return runHostAction(ctx, file, action, dry, yes, len(offline) > 0 && offline[0], false)
+}
+func runHostAction(ctx context.Context, file, action string, dry, yes, offline, hub bool) error {
 	c, err := load(file)
 	if err != nil {
 		return err
@@ -137,7 +145,11 @@ func runRemote(ctx context.Context, file, action string, dry, yes bool, offline 
 		return cmd.Run()
 	}
 	req := makeRequest(c, action)
-	req.Offline = len(offline) > 0 && offline[0]
+	req.Offline = offline
+	if hub {
+		req.Rotation = false
+		req.Dirs = []string{}
+	}
 	fmt.Printf("GoLiveX · %s · %s@%s:%d\n", action, c.Server.User, c.Server.Host, c.Server.Port)
 	if action != "setup" {
 		return executeHost(ctx, args, c.Server.User, req, os.Stdout)
@@ -177,6 +189,9 @@ func runRemote(ctx context.Context, file, action string, dry, yes bool, offline 
 			return ctx.Err()
 		case s := <-ch:
 			if s != "yes" && s != "y" {
+				if hub {
+					return errDeclined
+				}
 				fmt.Println("Cancelled")
 				return nil
 			}

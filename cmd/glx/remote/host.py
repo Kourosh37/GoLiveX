@@ -242,17 +242,57 @@ def proxy(action):
             print("✓ Caddy", verb)
 
 
-def start_proxy(offline=False):
+def start_proxy(offline=False, sources=()):
     require(COMPOSE.read_text() in (STACK, STACK.replace("      - ./certificates:/certificates:ro\n", "")), "Caddy Compose file changed")
     trusted(CADDY / ".env")
+    if not offline and sources and not run("docker", "image", "inspect", "-f", "{{.Id}}", IMAGE, optional=True):
+        for ref in sources:
+            try:
+                run("docker", "pull", ref, timeout=120)
+            except (ValueError, subprocess.TimeoutExpired):
+                continue
+            run("docker", "tag", ref, IMAGE)
+            break
+        else:
+            raise ValueError("No verified Caddy image available")
     run("docker", "compose", "--project-directory", str(CADDY), "-f", str(COMPOSE),
         "up", "-d", "--pull", "never" if offline else "missing", timeout=360)
     proxy("proxy validate")
 
 
-def packages(names):
-    run("apt-get", "update", timeout=300)
-    run("apt-get", "install", "-y", "--no-remove", *names, timeout=600)
+def packages(names, mirrors):
+    # Finish downloads before dpkg. Never retry a partially applied installation.
+    flags = ["-o", "Acquire::Retries=1", "-o", "Acquire::https::Timeout=15",
+             "-o", "Acquire::http::Timeout=15"]
+    install = ["install", "-y", "--no-remove", *names]
+    def fetch(options):
+        run("apt-get", *options, "-o", "APT::Update::Error-Mode=any", "update", timeout=300)
+        run("apt-get", *options, "--download-only", *install, timeout=600)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            fetch(flags)
+        except (ValueError, subprocess.TimeoutExpired):
+            release = platform.freedesktop_os_release()
+            suite = release.get("VERSION_CODENAME")
+            if release["ID"] != "ubuntu" or suite not in ("jammy", "noble") or platform.machine() != "x86_64":
+                raise
+            source = Path(tmp)/"ubuntu.list"
+            flags += ["-o", "Dir::Etc::sourcelist=" + str(source), "-o", "Dir::Etc::sourceparts=-",
+                      "-o", "APT::Get::List-Cleanup=0"]
+            for base in mirrors:
+                source.write_text("".join(
+                    "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] "
+                    + base + " " + suite + suffix +
+                    " main restricted universe multiverse\n" for suffix in ("", "-updates", "-security")))
+                try:
+                    fetch(flags)
+                    break
+                except (ValueError, subprocess.TimeoutExpired):
+                    continue
+            else:
+                raise
+        run("apt-get", *flags, "--no-download", *install, timeout=600)
 
 
 def network_exists():
@@ -284,7 +324,7 @@ def inspect(r):
         add("Set timezone " + zone, run, "timedatectl", "set-timezone", zone)
     if run("timedatectl", "show", "-p", "NTP", "--value") != "yes":
         if run("timedatectl", "show", "-p", "CanNTP", "--value") == "no":
-            add("Install systemd-timesyncd via APT", packages, ["systemd-timesyncd"])
+            add("Install systemd-timesyncd via APT", packages, ["systemd-timesyncd"], r.get("UbuntuMirrors", []))
         add("Enable NTP", run, "timedatectl", "set-ntp", "true")
     ram, _, swap, *_ = stats()
     if r["Swap"] == "auto" and ram < 4*2**30 and not swap:
@@ -305,11 +345,11 @@ def inspect(r):
         require(r["Docker"], "Docker and Compose must already be running with setup.docker=false")
     if not installed:
         add("Install docker.io and docker-compose-v2 via APT", packages,
-            ["docker.io", "docker-compose-v2"])
+            ["docker.io", "docker-compose-v2"], r.get("UbuntuMirrors", []))
     elif not compose:
         ce = run("dpkg-query", "-W", "-f=${Status}", "docker-ce", optional=True)
         pkg = "docker-compose-plugin" if "install ok installed" in ce else "docker-compose-v2"
-        add("Install " + pkg + " via APT", packages, [pkg])
+        add("Install " + pkg + " via APT", packages, [pkg], r.get("UbuntuMirrors", []))
     if r["Docker"] and (not ready or run("systemctl", "is-enabled", "docker", optional=True) != "enabled"):
         add("Enable and start Docker", run, "systemctl", "enable", "--now", "docker", timeout=120)
     if r["Docker"] and r["Rotation"] and rotation():
@@ -374,7 +414,7 @@ def inspect(r):
                     busy = run("ss", "-H", "-lntu", "sport = :80 or sport = :443")
                     require(not busy, "Caddy needs ports 80/443. Review existing listeners first")
                 add("Start Caddy on 80/443 (pull image if missing, request TLS)" if mode == "auto"
-                    else "Start Caddy with cached image on 80/443", start_proxy, mode != "auto")
+                    else "Start Caddy with cached image on 80/443", start_proxy, mode != "auto" or r.get("Offline", False), r.get("CaddySources", []))
     return steps
 
 

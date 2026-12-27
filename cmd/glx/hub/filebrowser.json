@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "filebrowser",
+  "summary": "Restricted file sharing",
+  "license": "Apache-2.0",
+  "docs": "https://filebrowser.org/",
+  "port": 80,
+  "memory": 128,
+  "disk": 1024,
+  "cpu": 1,
+  "notes": "Initial random admin password is in the private first-start container log. Rotate immediately. Only the files directory is shared.",
+  "private": false,
+  "images": {
+    "web": {
+      "ref": "filebrowser/filebrowser:v2.61.2",
+      "digest": "sha256:40e1185f13edf70be8e5ce0b2fb43cdd80900b1fc921e2256ab86c7865d56ec5",
+      "amd64": "sha256:92d9f5c6f237e378ed124c7c418264e969716e7a8ae507dabdad39cd6fd40f54",
+      "arm64": "sha256:d70e0ad194fa6369bdc2320a288b9f96103feb6ae3c85875a1fb3182e4ec6e1c",
+      "image": "filebrowser/filebrowser@sha256:40e1185f13edf70be8e5ce0b2fb43cdd80900b1fc921e2256ab86c7865d56ec5"
+    }
+  },
+  "services": {
+    "web": {
+      "image": "filebrowser/filebrowser@sha256:40e1185f13edf70be8e5ce0b2fb43cdd80900b1fc921e2256ab86c7865d56ec5",
+      "restart": "unless-stopped",
+      "volumes": [
+        "./data/files:/srv",
+        "./data/config:/config",
+        "./data/database:/database"
+      ]
+    }
+  },
+  "check": "/",
+  "generate": [],
+  "owners": {
+    "files": 1000,
+    "database": 1000,
+    "config": 1000
+  }
+}

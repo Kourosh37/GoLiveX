@@ -1,0 +1,148 @@
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import deploy
+import host
+
+
+class HubTest(unittest.TestCase):
+    def test_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"), patch.object(host, "trusted"):
+            base = Path(tmp)
+            h = dict(App="forgejo", Name="git", Domain="", IP="", CPU=1, Disk=1, Memory=1)
+            req = dict(Action="hub-init", Hub=h)
+            deploy.hub_manage(req, base)
+            deploy.hub_manage(req, base)
+            self.assertEqual(deploy.hub_inventory(base)["Instances"][0]["Status"], "reserved")
+            with self.assertRaises(deploy.Failure):
+                deploy.hub_manage(dict(req, Hub=dict(h, App="jitsi")), base)
+            with self.assertRaises(deploy.Failure):
+                deploy.hub_manage(dict(req, Hub=dict(h, Name="../escape")), base)
+            data = base/"glx-git"/"data"/"keep"
+            data.write_text("test")
+            deploy.hub_manage(dict(req, Action="hub-remove"), base)
+            self.assertEqual(data.read_text(), "test")
+
+    def test_mismatch(self):
+        with self.assertRaises(deploy.Failure), patch.object(deploy, "docker") as docker:
+            deploy.hub_image(dict(Hub=dict(Sources=["a@sha256:"+"a"*64, "b@sha256:"+"b"*64]), Offline=False))
+        docker.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("GLX_TEST_HUB") == "1", "requires preloaded pinned images")
+    def test_offline(self):
+        # No published ports, external network or access to the Docker socket.
+        first = None
+        cases = "forgejo forgejo filebrowser jitsi rocketchat"
+        for idx,app in enumerate(os.getenv("GLX_TEST_APPS", cases).split()):
+            with self.subTest(app=app), contextlib.ExitStack() as stack:
+                cleanup = self.addCleanup if idx < 4 else stack.callback
+                manifest = json.loads((Path(__file__).parent.parent/"hub"/(app+".json")).read_text())
+                name = "glxtest"+secrets.token_hex(6)
+                tmp = tempfile.TemporaryDirectory()
+                cleanup(tmp.cleanup)
+                path = Path(tmp.name)/"compose.json"
+                args = ["docker", "compose", "-p", name, "-f", str(path)]
+                volumes = {}
+                services = manifest["services"]
+                for key, svc in services.items():
+                    pin = manifest["images"][key]
+                    svc["image"] = pin["digest"]
+                    svc.pop("ports", None)
+                    svc.pop("restart", None)
+                    env = svc.get("environment", {})
+                    for k, v in env.items():
+                        env[k] = v.replace("@HOST@", "meet.test").replace("@URL@", "https://meet.test").replace("@MEDIA@", "10000").replace("@SSH@", "2222").replace("@IP@", "192.0.2.1")
+                    for idx, mount in enumerate(svc.get("volumes", [])):
+                        directory, target = mount.split(":", 1)
+                        volume = Path(directory).name
+                        if volume in manifest.get("owners", {}):
+                            folder = path.parent/directory
+                            folder.mkdir(parents=True, exist_ok=True)
+                            folder.chmod(0o777)
+                        else:
+                            volumes[volume] = {}
+                            svc["volumes"][idx] = volume + ":" + target
+                (path.parent/".env").write_text("".join(k+"="+secrets.token_hex(32)+"\n" for k in manifest["generate"]))
+                path.write_text(json.dumps(dict(services=services, volumes=volumes, networks=dict(default=dict(internal=True)))))
+                cleanup(subprocess.run, args+["down", "-v", "-t", "1"], capture_output=True)
+                subprocess.run(args+["up", "-d", "--pull", "never", "--no-build"], check=True, stdout=subprocess.DEVNULL)
+                cid = subprocess.check_output(args+["ps", "-q", "web"], text=True).strip()
+                if not first:
+                    first = cid
+                url = "http://web:"+str(manifest["port"])+manifest["check"]
+                code = "import http.client; c=http.client.HTTPConnection('web',%d,timeout=4);c.request('GET',%r);r=c.getresponse();assert 200<=r.status<400,r.status" % (manifest["port"], manifest["check"])
+                probe = ["docker", "run", "--rm", "--pull=never", "--network", name+"_default", "python:3.12-slim-bookworm", "python", "-c", code]
+                for _ in range(10):
+                    if subprocess.run(probe, capture_output=True).returncode == 0:
+                        break
+                    time.sleep(2)
+                else:
+                    self.fail(url)
+                self.assertEqual(deploy.docker("inspect", "-f", "{{.State.Running}}", first), "true")
+                if app == "forgejo":
+                    admin = ("exec", "-u", "git", cid, app, "admin", "user")
+                    deploy.docker(*admin, "create", "--username", "testowner", "--email",
+                                  "owner@example.com", "--admin", "--random-password", "--must-change-password=true")
+                    self.assertIn("testowner", deploy.docker(*admin, "list"))
+                if app=="rocketchat":
+                    self.assertIn("rs0",subprocess.check_output(args+["exec","-T","mongo","mongosh","--quiet","--eval","db.hello().setName"],text=True))
+                    self.assertTrue(subprocess.check_output(args+["ps","-q","nats"],text=True).strip())
+                if app == "filebrowser":
+                    import re
+                    log = subprocess.check_output(["docker", "logs", cid], stderr=subprocess.STDOUT, text=True)
+                    pwd = re.search(r"randomly generated password: (\S+)", log)
+                    if not pwd:
+                        self.fail("First-start administrator password missing")
+                    probe[-1] = """import http.client,json,sys
+c=http.client.HTTPConnection('web',80,timeout=4)
+c.request('POST','/api/login',json.dumps(dict(username='admin',password=sys.stdin.read())),{'Content-Type':'application/json'})
+r=c.getresponse()
+assert r.status==200,r.status
+jwt=r.read().decode()
+c.request('GET','/api/resources/',headers={'X-Auth':jwt})
+assert c.getresponse().status==200"""
+                    subprocess.run(probe[:2]+["-i"]+probe[2:],input=pwd[1].encode(),check=True)
+                if app == "jitsi":
+                    probe[-1] = """import http.client
+c = http.client.HTTPConnection('web',80,timeout=5)
+c.request('GET','/xmpp-websocket',headers={'Connection':'Upgrade','Upgrade':'websocket',
+ 'Sec-WebSocket-Protocol':'xmpp','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':'dGhlIHNhbXBsZSBub25jZQ=='})
+r=c.getresponse()
+assert r.status==101,r.status"""
+                    for _ in range(20):
+                        logs = subprocess.check_output(args+["logs", "prosody"], text=True)
+                        if all("Authenticated as "+user+"@" in logs for user in ("focus", "jvb")):
+                            break
+                        time.sleep(1)
+                    else:
+                        self.fail("Jicofo or JVB not authenticated")
+                    if subprocess.run(probe).returncode:
+                        logs = subprocess.check_output(args+["logs", "web"], text=True)
+                        for line in logs.splitlines():
+                            if "upstream" in line:
+                                print(line[:200])
+                        self.fail("XMPP WebSocket handshake failed")
+
+    def test_signed_apt_fallback(self):
+        calls = []
+        def apt(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ValueError("unavailable")
+            source = next(a.split("=", 1)[1] for a in args if a.startswith("Dir::Etc::sourcelist="))
+            text = Path(source).read_text()
+            self.assertIn("signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg", text)
+            self.assertIn("noble-security", text)
+            self.assertNotIn("trusted=yes", text)
+        with patch.object(host, "run", side_effect=apt), patch.object(host.platform, "machine", return_value="x86_64"), patch.object(host.platform, "freedesktop_os_release", return_value=dict(ID="ubuntu", VERSION_CODENAME="noble")):
+            host.packages(["docker.io", "docker-compose-v2"], ["https://example.org/ubuntu/"])
+        self.assertIn("--download-only", calls[-2])
+        self.assertIn("--no-download", calls[-1])

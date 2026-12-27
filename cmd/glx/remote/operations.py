@@ -168,8 +168,15 @@ def service_operation(root, op, args, services, revision, req):
             stderr=subprocess.DEVNULL,
         ) as p:
             try:
+                values = [value for line in read(root/".env").splitlines()
+                          for key, sep, value in [line.partition("=")] if sep and len(value) >= 8]
                 for line in p.stdout:
-                    emit(Line=safe(line.decode(errors="replace")))
+                    text = safe(line.decode(errors="replace"))
+                    for value in values:
+                        text = text.replace(value, "[redacted]")
+                    if re.search(r"(?i)(password|access.token|secret)\s*[:=]", text):
+                        text = "[sensitive log entry redacted]\n"
+                    emit(Line=text)
                 check(not p.wait(), "Log stream ended unexpectedly")
             finally:
                 if p.poll() is None:
