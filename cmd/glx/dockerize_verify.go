@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"io"
 	"maps"
 	"os"
@@ -16,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/Kourosh37/GoLiveX/internal/ci"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/Kourosh37/GoLiveX/internal/dockerize"
 	"go.yaml.in/yaml/v3"
 )
@@ -52,7 +53,9 @@ func (s sandbox) run(ctx context.Context, live bool, args ...string) error {
 	c.Env = append(c.Env, "COMPOSE_DISABLE_ENV_FILE=1", "COMPOSE_PROGRESS=plain")
 	// Never forward application stdout, container logs or arbitrary build output.
 	if args[0] == "buildx" {
-		c.Stderr = &buildProgress{out: s.out, done: map[string]bool{}}
+		meter := console.Start(s.out, "Building verification image")
+		defer meter.Close()
+		c.Stderr = &buildProgress{out: s.out, meter: meter, done: map[string]bool{}}
 	}
 	if live {
 		c.Stdout = s.out
@@ -71,7 +74,7 @@ func (s sandbox) compose(ctx context.Context, args ...string) error {
 func (s sandbox) cleanup() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	fmt.Fprintln(s.out, "› Removing disposable containers, volumes, network and test image")
+	defer console.Start(s.out, "Cleaning up verification").Close()
 	_ = s.run(ctx, false, "rm", "-f", s.id+"-probe")
 	var err error
 	if e := s.compose(ctx, "down", "--volumes", "--remove-orphans", "--timeout", "3"); e != nil {
@@ -139,7 +142,7 @@ func (s sandbox) probe(ctx context.Context, script string, args ...string) error
 	return s.run(ctx, false, append(cmd, args...)...)
 }
 func (s sandbox) check(ctx context.Context, p dockerize.Plan, again bool) error {
-	fmt.Fprintln(s.out, "› Checking HTTP readiness on the internal network")
+	defer console.Start(s.out, "Checking HTTP readiness").Close()
 	if e := s.probe(ctx, checkHTTP, strconv.Itoa(p.Port), p.Health); e != nil {
 		return fmt.Errorf("GET %s on app:%d failed. Check bind address, startup and path: %w", p.Health, p.Port, e)
 	}
@@ -183,7 +186,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 	defer os.RemoveAll(temp)
 	s := sandbox{temp, "glxcheck" + strings.ToLower(rand.Text()), d.out}
 	src := filepath.Join(temp, "src")
-	if _, e = ci.Snapshot(ctx, dir, src); e != nil {
+	if _, e = ci.VerificationSnapshot(ctx, dir, src, p.Files[".dockerignore"]); e != nil {
 		return e
 	}
 	if e = os.MkdirAll(src, 0700); e != nil {
@@ -226,7 +229,10 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 			return e
 		}
 		for _, image := range missing {
-			if _, e = acquire.Resolve(ctx, acquire.Docker, image, "", false, false); e != nil {
+			meter := console.Start(d.out, "Pulling "+image)
+			_, e = acquire.Resolve(ctx, acquire.Docker, image, "", false, false)
+			meter.Close()
+			if e != nil {
 				return fmt.Errorf("pull %s: %w", image, e)
 			}
 		}
@@ -242,14 +248,16 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 	} else {
 		fmt.Fprintln(d.out, "! Build steps can use the network. Package downloads and cache sizes depend on the project.")
 	}
-	fmt.Fprintln(d.out, "› Building a temporary image from filtered sources ·", s.id)
+
 	if e = s.run(ctx, false, append(args, "src")...); e != nil {
 		return fmt.Errorf("verification build failed; check base images and dependencies. For trusted online builds use --allow-build-network: %w", e)
 	}
 	for i := 0; i < 2; i++ {
 		if i == 1 {
-			fmt.Fprintln(d.out, "› Recreating services with their disposable volumes")
-			if e = s.compose(ctx, "stop", "--timeout", "5"); e != nil {
+			meter := console.Start(d.out, "Stopping test services")
+			e = s.compose(ctx, "stop", "--timeout", "5")
+			meter.Close()
+			if e != nil {
 				return e
 			}
 		}
@@ -257,7 +265,10 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 		if i == 1 {
 			up = append(up, "--force-recreate")
 		}
-		if e = s.compose(ctx, up...); e != nil {
+		meter := console.Start(d.out, []string{"Starting services", "Testing restart"}[i])
+		e = s.compose(ctx, up...)
+		meter.Close()
+		if e != nil {
 			return fmt.Errorf("service startup failed; check health and synthetic environment compatibility: %w", e)
 		}
 		if e = s.check(ctx, p, i == 1); e != nil {

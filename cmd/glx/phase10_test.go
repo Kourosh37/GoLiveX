@@ -216,7 +216,8 @@ func TestCachedDockerTransfer(t *testing.T) {
 	helper := `#!/usr/bin/env python3
 import sys,os,re
 length=int(re.search(r'read\((\d+)\)', sys.argv[-1]).group(1))
-script=sys.stdin.buffer.read(length).decode()
+import gzip
+script=gzip.decompress(sys.stdin.buffer.read(length)).decode()
 assert script.endswith("serve()\n")
 exec(script[:-8])
 CHUNKS=Path(os.environ["FIXTURE"])/"chunks"
@@ -297,4 +298,40 @@ func TestOfflineModesAndStrategies(t *testing.T) {
 			t.Fatal("stateful preview")
 		}
 	}
+}
+
+func TestSmallOCILayerReuse(t *testing.T) {
+	dir := t.TempDir()
+	pack := func(code string) artifact {
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		for i, data := range []string{code, "unchanged dependency"} {
+			if err := tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("blobs/sha256/%x", sha256.Sum256([]byte(data))), Size: int64(len(data)), Mode: 0600}); err != nil {
+				t.Fatal(i, err)
+			}
+			if _, err := io.WriteString(tw, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a, err := splitArchive(&b, "test", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	a, b := pack("first"), pack("changed source")
+	for _, x := range a.Chunks {
+		if x.Size != int64(len("unchanged dependency")) {
+			continue
+		}
+		for _, y := range b.Chunks {
+			if x == y {
+				return
+			}
+		}
+	}
+	t.Fatal("stable OCI dependency must be reusable independently of code")
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
 )
@@ -502,7 +503,9 @@ func addHub(parentRoot *cobra.Command, ctx context.Context, file *string) {
 					}
 					for _, i := range a.Images {
 						fmt.Fprintln(out, "Preparing", i.Ref)
+						meter := console.Start(out, "Preparing · "+i.Ref)
 						id, e := acquire.Resolve(ctx, acquire.Docker, i.Image, platform, true, false)
+						meter.Close()
 						if e != nil {
 							return e
 						}

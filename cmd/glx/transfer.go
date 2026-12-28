@@ -15,8 +15,20 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/Kourosh37/GoLiveX/internal/console"
 )
+
+// SSH processes are ephemeral. Cache a compressed helper for chunk operations.
+var transferHelper = sync.OnceValue(func() string {
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	_, _ = io.WriteString(writer, hostScript+"\n"+deployScript+"\nserve()\n")
+	_ = writer.Close()
+	return buf.String()
+})
 
 const chunkSize = 4 << 20
 
@@ -119,7 +131,8 @@ func splitArchive(src io.Reader, id, dir string) (artifact, error) {
 		if e != nil {
 			return artifact{}, e
 		}
-		if header.Size >= 256<<10 {
+		independent := header.Size >= 256<<10 || header.Size > 0 && (strings.HasPrefix(header.Name, "blobs/sha256/") || strings.HasSuffix(header.Name, "/layer.tar"))
+		if independent {
 			if e = w.flush(); e != nil {
 				return artifact{}, e
 			}
@@ -127,7 +140,7 @@ func splitArchive(src io.Reader, id, dir string) (artifact, error) {
 		if _, e = io.Copy(io.Discard, tr); e != nil {
 			return artifact{}, e
 		}
-		if header.Size >= 256<<10 {
+		if independent {
 			if e = w.flush(); e != nil {
 				return artifact{}, e
 			}
@@ -257,17 +270,25 @@ func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 				size += p.Bytes
 			}
 		}
-		fmt.Fprintf(os.Stderr, "%s · %d/%d chunks to upload · %d bytes remaining · %d bytes reused\n", j.name, len(missing), len(a.Chunks), size, a.Bytes-size)
-		progress := &uploadProgress{name: j.name, start: time.Now(), total: size}
+		meter := console.Start(os.Stderr, "Sending · "+j.name)
+		if meter == nil {
+			fmt.Fprintf(os.Stderr, "%s · %d/%d chunks to upload · %d bytes remaining · %d bytes reused\n", j.name, len(missing), len(a.Chunks), size, a.Bytes-size)
+		}
+		progress := &uploadProgress{meter: meter, name: j.name, start: time.Now(), total: size}
 		e = nil
 		for len(missing) > 0 {
-			n := min(len(missing), 8)
+			// Bound the batch by bytes so small OCI layers share one SSH request.
+			n := 1
+			for size := missing[0].Bytes; n < len(missing) && n < 128 && size+missing[n].Bytes <= 8*chunkSize; n++ {
+				size += missing[n].Bytes
+			}
 			body := chunkStream{dir: dir, parts: missing[:n], buf: buffer}
 			batch := r
 			batch.Upload.Chunks = missing[:n]
 			_, e = s.call(ctx, "chunks", batch, io.TeeReader(&body, progress))
 			buffer = body.buf
 			if body.err != nil {
+				meter.Close()
 				return body.err
 			}
 			if e != nil {
@@ -275,6 +296,7 @@ func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 			}
 			missing = missing[n:]
 		}
+		meter.Close()
 		j.req.Transferred += progress.n
 		if e == nil {
 			_, e = s.call(ctx, "assemble", r, nil)
@@ -333,7 +355,9 @@ func cachedArchive(ctx context.Context, id, dir string, resume bool) (artifact, 
 		if b, e := os.ReadFile(filepath.Join(dir, index)); e == nil {
 			var a artifact
 			if json.Unmarshal(b, &a) == nil && a.ID == id && verifyCached(ctx, dir, a) {
-				fmt.Fprintln(os.Stderr, "Reusing verified local archive", id)
+				if !console.Interactive(os.Stderr) {
+					fmt.Fprintln(os.Stderr, "Reusing verified local archive", id)
+				}
 				return a, nil
 			}
 			if ctx.Err() != nil {

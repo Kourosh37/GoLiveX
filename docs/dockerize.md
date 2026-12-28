@@ -35,7 +35,7 @@ docker compose --env-file .env.development -f compose.dev.yaml up --build
 docker compose --env-file .env.development -f compose.dev.yaml down
 ```
 
-The preview shows complete proposed files. It hides old contents to avoid exposing manual secrets. A conflicting file blocks the whole batch. Review the proposal and use `--force` to allow replacement. The normal confirmation still applies. `--yes` accepts project changes, including replacements if combined with `--force`. It never authorizes system installation, registry access prompts or permission changes.
+The default summary groups created and replaced files. Use `--dry-run` to inspect the full proposed content. Existing contents stay hidden to protect secrets. A conflicting file blocks the whole batch. Review the proposal and use `--force` to allow replacement. The normal confirmation still applies. `--yes` accepts project changes, including replacements if combined with `--force`. It never authorizes system installation, registry access prompts or permission changes.
 
 The CLI validates the proposed files against its [deployment schema](deployment.md#project-files). Verification runs before files are published. Repeating identical inputs leaves matching files alone. Outputs are staged in a private directory on the same filesystem. The CLI rejects symlinks, checks destinations again and attempts to restore previous files after a write failure. Use a filesystem that supports hard links. Back up manual changes before replacement. Removing an option does not delete extra files left by prior runs.
 
@@ -57,6 +57,18 @@ The CLI validates the proposed files against its [deployment schema](deployment.
 Use `--runtime`, `--version`, `--start`, `--port` and `--health` for overrides. For example, `--runtime python --version 3.12 --start "uvicorn api:app --host 0.0.0.0 --port 8000"`. Start commands use simple space-separated arguments. Shell syntax and embedded credentials do not belong there. The image must contain the selected executable.
 
 A partial scan, conflicting lockfiles or ambiguous runtime can block generation. Select a self-contained project root. Shared workspace builds, custom package repositories, native extensions, private modules, additional workers and nonstandard outputs may need manual recipes. Check image version availability. The generator does not change application source, migrate a database, pick a domain or deploy a release.
+
+## Smaller builds and transfers
+
+For an existing project, run `glx dockerize --dry-run` with the original options. Compare the proposed Dockerfile and .dockerignore with your current versions. Keep any custom exclusions and deployment settings. Use `--force` only after reviewing every proposed replacement.
+
+The generated .dockerignore excludes local dependency trees, credentials, caches and build outputs. GoLiveX also filters these paths before copying or hashing the project when the generated rules match exactly. Verification uses the proposed rules before writing files. A custom .dockerignore or Dockerfile.dockerignore leaves additional filtering to Docker. The standard [snapshot exclusions](local-ci.md) still apply. Keep runtime inputs outside ignored directories.
+
+Node server builds install dependencies inside Docker. The runtime keeps them in a separate layer so a source edit can reuse unchanged modules. npm and pnpm prune development packages after the build. Declare all required runtime packages as production dependencies. Yarn and Bun preserve installed modules. Static frontend builds copy only the generated site. Nuxt builds using the direct Nitro server entrypoint copy its .output directory. Python keeps the virtual environment separate. Go vendor sources and Rails bin scripts remain available. Composer projects install vendor packages inside Docker.
+
+The [transfer cache](releases.md#transfer) reuses verified chunks. A first installation, changed dependencies, a cleared cache or a changed layer can still require uploads. The deployment summary reports compressed image payload bytes excluding SSH overhead.
+
+Interactive commands use a single updating progress line. Transfers show measured progress. Tasks without a known total show movement and elapsed time. Set `NO_COLOR=1` for monochrome output or `TERM=dumb` to disable animation. Redirected streams stay plain. Use `glx deploy PROJECT --dry-run` for detailed resource, storage and networking information.
 
 ## Services and environment
 
@@ -90,6 +102,8 @@ Verification builds a temporary image from a [filtered snapshot](local-ci.md). M
 
 The test stack uses random project names, synthetic credentials, internal networking, named disposable volumes and no host ports or bind mounts. An HTTP probe checks for a successful response before and after recreation. Selected databases and application storage get test markers that must survive recreation. A database marker tests the service, not every application query. Apps needing real external services or specific credential formats may fail these checks. No configured migration command is invoked. Review automatic application startup hooks yourself.
 
-The verification timeout defaults to 10 minutes. Override with `--timeout 15m`. Cleanup has its own deadline after failure or Ctrl+C. A daemon outage or hard process kill can leave resources. Inspect the printed glxcheck project name before manual cleanup. Shared images and build cache remain. No global pruning runs.
+The verification timeout defaults to 10 minutes. Override with `--timeout 15m`. Cleanup has its own deadline after failure or Ctrl+C. A daemon outage or hard process kill can leave resources. Inspect the glxcheck project identified by a cleanup error before manual cleanup. Shared images and build cache remain. No global pruning runs.
 
 To repeat the opt-in integration test with cached python:3.12-slim-bookworm, postgres:18.6-bookworm and redis:8.2.13-bookworm images, run `GLX_TEST_DOCKERIZE=1 go test -count=1 -run TestDockerizeIntegration ./cmd/glx`.
+
+Use `GLX_TEST_NODE=1 go test -count=1 -run TestNodeDependencyLayer ./cmd/glx` with node:24.24.0-bookworm-slim cached to verify layer reuse after a source edit.

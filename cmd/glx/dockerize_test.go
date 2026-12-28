@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Kourosh37/GoLiveX/internal/ci"
 	"github.com/Kourosh37/GoLiveX/internal/dockerize"
 )
 
@@ -119,7 +123,11 @@ func main(){http.ListenAndServe(":8000",nil)}`}, "CGO_ENABLED=0"},
 		t.Run(tc.profile, func(t *testing.T) {
 			dir := appFixture(t, tc.files)
 			out, e := dockerizeCLI(t, "", dir, "--yes")
-			if e != nil || !strings.Contains(out, strings.ReplaceAll(tc.expect, "caddy file-server", `"caddy","file-server"`)) || !strings.Contains(out, "+USER ") {
+			if e != nil || strings.Contains(out, "+USER ") {
+				t.Fatal(e, out)
+			}
+			recipe, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+			if err != nil || !strings.Contains(string(recipe), strings.ReplaceAll(tc.expect, "caddy file-server", `"caddy","file-server"`)) || !strings.Contains(string(recipe), "USER ") {
 				t.Fatal(e, out)
 			}
 			if _, _, e = parseDeploy(dir, "", map[string]bool{}); e != nil {
@@ -234,5 +242,77 @@ func TestDownloadSizeSharedLayers(t *testing.T) {
 	}
 	if _, ok := manifestBytes("node:24", "arm64", seen, load); ok {
 		t.Fatal("wrong platform")
+	}
+}
+
+func TestGeneratedSnapshot(t *testing.T) {
+	dir := appFixture(t, map[string]string{"package.json": "{\"scripts\":{\"start\":\"node server.js\"}}", "server.js": "console.log(1)"})
+	if _, e := dockerizeCLI(t, "", dir, "--yes"); e != nil {
+		t.Fatal(e)
+	}
+	capture := func() string {
+		hash, files, e := ci.DeploymentSnapshot(t.Context(), dir, t.TempDir())
+		if e != nil || files["server.js"] == "" || files["compose.yaml"] == "" || files["Dockerfile"] == "" {
+			t.Fatal(files, e)
+		}
+		return hash
+	}
+	before := capture()
+	for _, file := range []string{"node_modules/a/x.js", "web/.next/cache/1", "build/bundle.js", ".pnpm-store/a", "src/.env.local"} {
+		f := filepath.Join(dir, file)
+		if e := os.MkdirAll(filepath.Dir(f), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(f, []byte("ignored"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if before != capture() {
+		t.Fatal("generated files changed deployment fingerprint")
+	}
+	if e := os.WriteFile(filepath.Join(dir, "server.js"), []byte("console.log(2)"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if before == capture() {
+		t.Fatal("lost code change")
+	}
+}
+
+func TestNodeDependencyLayer(t *testing.T) {
+	if os.Getenv("GLX_TEST_NODE") != "1" {
+		t.Skip("requires cached node:24.24.0-bookworm-slim")
+	}
+	dir := appFixture(t, map[string]string{
+		"package.json":       "{\"name\":\"demo\",\"version\":\"1.0.0\",\"scripts\":{\"start\":\"node server.js\"},\"dependencies\":{\"mydep\":\"file:./mydep\"}}",
+		"mydep/package.json": "{\"name\":\"mydep\",\"version\":\"1.0.0\"}",
+		"mydep/marker":       "runtime", "server.js": "console.log(1)",
+		"node_modules/local": "host", "build/junk": "local", ".cache/junk": "local",
+	})
+	if _, err := dockerizeCLI(t, "", dir, "--yes", "--port", "3000", "--runtime", "node", "--version", "24.24.0"); err != nil {
+		t.Fatal(err)
+	}
+	image := "glx-test-" + strings.ToLower(rand.Text())
+	t.Cleanup(func() { _, _ = dockerOutput(context.Background(), "image", "rm", image) })
+	build := func() []string {
+		if _, err := dockerOutput(t.Context(), "build", "--network", "none", "-t", image, dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dockerOutput(t.Context(), "run", "--rm", "--network", "none", image, "sh", "-ec", "test -f node_modules/mydep/marker && test ! -e node_modules/local && test ! -e build/junk && test ! -e .cache/junk"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := dockerOutput(t.Context(), "image", "inspect", "-f", "{{json .RootFS.Layers}}", image)
+		var layers []string
+		if err != nil || json.Unmarshal([]byte(raw), &layers) != nil || len(layers) < 2 {
+			t.Fatal(err, raw)
+		}
+		return layers
+	}
+	a := build()
+	if err := os.WriteFile(filepath.Join(dir, "server.js"), []byte("console.log(2)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := build()
+	if !slices.Equal(a[:len(a)-1], b[:len(b)-1]) || slices.Equal(a, b) {
+		t.Fatal("expected only the source layer to change")
 	}
 }

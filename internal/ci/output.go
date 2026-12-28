@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/charmbracelet/x/term"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 )
 
 var sensitive = regexp.MustCompile(`(?i)(authorization|bearer[ :]|password|passwd|secret|token|api[_-]?key|private key|://[^/ ]+:[^/ ]+@|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.)`)
@@ -38,12 +38,12 @@ func redact(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-var console sync.Mutex
+var linesMu sync.Mutex
 
 func printLine(s string) {
-	console.Lock()
-	defer console.Unlock()
-	if term.IsTerminal(os.Stdout.Fd()) && os.Getenv("TERM") != "dumb" {
+	linesMu.Lock()
+	defer linesMu.Unlock()
+	if console.Interactive(os.Stdout) {
 		fmt.Print("\r\033[2K")
 	}
 	fmt.Println(s)
@@ -51,6 +51,7 @@ func printLine(s string) {
 
 type output struct {
 	sync.Mutex
+	meter       *console.Progress
 	log         bytes.Buffer
 	verbose     bool
 	prefix      string
@@ -64,6 +65,11 @@ func (o *output) line(msg string) {
 	defer o.Unlock()
 	text := o.prefix + msg
 	fmt.Fprintln(&o.log, text)
+	if o.meter != nil && (strings.HasPrefix(msg, "› ") || strings.HasPrefix(msg, "Preparing ") || strings.HasPrefix(msg, "✓ ")) {
+		o.meter.Set(o.prefix+strings.TrimPrefix(msg, "› "), int64(o.done), int64(o.total))
+		return
+	}
+	o.meter.Close()
 	printLine(text)
 }
 func (o *output) detail(name, s string, failed bool) {
@@ -85,6 +91,7 @@ func (o *output) detail(name, s string, failed bool) {
 				s = "…" + s[len(s)-4000:]
 			}
 		}
+		o.meter.Close()
 		printLine(o.prefix + name + "\n" + s)
 	}
 }
@@ -100,33 +107,8 @@ func (o *output) finish(name string, start time.Time, err error) {
 	o.line(fmt.Sprintf("%s %s · %s [%d/%d]", mark, name, time.Since(start).Round(time.Millisecond), n, o.total))
 }
 func (o *output) spinner() func() {
-	if !term.IsTerminal(os.Stdout.Fd()) || os.Getenv("TERM") == "dumb" || o.verbose {
-		return func() {}
+	if !o.verbose {
+		o.meter = console.Start(os.Stdout, "Preparing local CI")
 	}
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(120 * time.Millisecond)
-		defer ticker.Stop()
-		frames := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				console.Lock()
-				fmt.Print("\r\033[2K")
-				console.Unlock()
-				return
-			case <-ticker.C:
-				o.Lock()
-				n := o.done
-				o.Unlock()
-				k := n * 12 / o.total
-				console.Lock()
-				fmt.Printf("\r%c %s%s %d/%d · %s", frames[i%len(frames)], strings.Repeat("━", k), strings.Repeat("·", 12-k), n, o.total, time.Since(o.start).Round(time.Second))
-				console.Unlock()
-			}
-		}
-	}()
-	return func() { close(stop); <-done }
+	return o.meter.Close
 }

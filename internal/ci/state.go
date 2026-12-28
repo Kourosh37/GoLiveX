@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Kourosh37/GoLiveX/internal/buildinput"
 )
 
 func sortedKeys[T any](m map[string]T) []string {
@@ -52,6 +54,15 @@ func snapshot(ctx context.Context, dir, dest string) (string, error) {
 	return capture(ctx, dir, dest, nil)
 }
 func capture(ctx context.Context, dir, dest string, manifest map[string]string) (string, error) {
+	return captureFiltered(ctx, dir, dest, manifest, buildinput.Generated(dir))
+}
+
+// Verification runs before the generated files have been written.
+func VerificationSnapshot(ctx context.Context, dir, dest, ignore string) (string, error) {
+	return captureFiltered(ctx, dir, dest, nil, ignore)
+}
+func captureFiltered(ctx context.Context, dir, dest string, manifest map[string]string, ignore string) (string, error) {
+	skip := buildinput.Filter(ignore)
 	var files []string
 	if rel, err := filepath.Rel(dir, dest); dest != "" && err == nil && filepath.IsLocal(rel) {
 		return "", fmt.Errorf("temporary directory must be outside the CI workspace")
@@ -63,7 +74,7 @@ func capture(ctx context.Context, dir, dest string, manifest map[string]string) 
 			return "", e
 		}
 		for _, f := range strings.Split(list, "\x00") {
-			if f != "" && !excluded(f) {
+			if f != "" && !excluded(f) && !skip(f) {
 				files = append(files, f)
 			}
 		}
@@ -76,7 +87,7 @@ func capture(ctx context.Context, dir, dest string, manifest map[string]string) 
 				return e
 			}
 			rel, _ := filepath.Rel(dir, path)
-			if excluded(rel) {
+			if excluded(rel) || skip(rel) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}

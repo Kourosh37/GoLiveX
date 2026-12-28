@@ -12,7 +12,7 @@ Diff compares captured file checksums, topology, migrations and runtime key name
 
 ## Transfer
 
-Exact image IDs already present skip transfer. GoLiveX splits Docker save output at large archive members and into chunks up to 4 MiB before compression. The client sends missing or damaged compressed chunks over SSH, retries interrupted batches and reports progress, speed and ETA. The server verifies the reassembled archive and loaded image identity. Reuse depends on matching GoLiveX chunks. Arbitrary layers in the Docker store cannot supply missing archive bytes.
+Exact image IDs already present skip transfer. GoLiveX splits Docker save output at OCI blobs, Docker layer archives and large archive members, then into chunks up to 4 MiB before compression. The client sends missing or damaged compressed chunks over SSH, retries interrupted batches and shows transfer progress and speed on an interactive terminal. Small chunks share a bounded SSH batch. The transfer helper is compressed separately. The server verifies the reassembled archive and loaded image identity. Reuse depends on matching GoLiveX chunks. Arbitrary layers in the Docker store cannot supply missing archive bytes.
 
 Rerun the same deployment with `--resume` to reuse a verified local archive manifest for the same immutable image ID. Resolve any pending activation first. Schedule cleanup away from transfers.
 

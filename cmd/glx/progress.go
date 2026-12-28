@@ -5,14 +5,23 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
-	"github.com/charmbracelet/x/term"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 )
 
+func transferSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1<<20 {
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20))
+}
+
 type downloadMeter struct {
+	meter           *console.Progress
 	total, received int64
-	last            time.Time
 	width           int
 }
 
@@ -31,22 +40,16 @@ func (m *downloadMeter) line() string {
 
 func (m *downloadMeter) Write(p []byte) (int, error) {
 	m.received += int64(len(p))
-	if m.width > 0 && time.Since(m.last) >= 100*time.Millisecond {
-		fmt.Fprint(os.Stderr, "\r", m.line())
-		m.last = time.Now()
-	}
+	m.meter.Set(fmt.Sprintf("Downloading · %.1f MiB", float64(m.received)/(1<<20)), m.received, m.total)
 	return len(p), nil
 }
 
 func transfer(dst io.Writer, src io.Reader, total int64) (int64, error) {
-	m := downloadMeter{total: total}
-	if term.IsTerminal(os.Stderr.Fd()) && os.Getenv("TERM") != "dumb" {
-		m.width, _, _ = term.GetSize(os.Stderr.Fd())
-	}
+	m := downloadMeter{total: total, meter: console.Start(os.Stderr, "Downloading")}
 	n, err := io.Copy(io.MultiWriter(dst, &m), src)
-	if m.width > 0 {
-		fmt.Fprint(os.Stderr, "\r")
+	m.meter.Close()
+	if err == nil {
+		fmt.Fprintln(os.Stderr, m.line())
 	}
-	fmt.Fprintln(os.Stderr, m.line())
 	return n, err
 }

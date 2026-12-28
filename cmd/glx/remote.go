@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 )
 
@@ -99,6 +100,34 @@ func makeRequest(c config, action string) request {
 	return r
 }
 
+// Setup streams numbered steps from the approved plan. Keep diagnostics on stderr.
+type setupProgress struct {
+	meter   *console.Progress
+	pending string
+	steps   []string
+}
+
+func (p *setupProgress) Write(data []byte) (int, error) {
+	p.pending += string(data)
+	for {
+		line, rest, found := strings.Cut(p.pending, "\n")
+		if !found {
+			break
+		}
+		p.pending = rest
+		var i, total int
+		if _, e := fmt.Sscanf(line, "[%d/%d]", &i, &total); e == nil && total == len(p.steps) && i > 0 && i <= total {
+			p.meter.Set(p.steps[i-1], int64(i-1), int64(total))
+		} else if strings.HasPrefix(line, "  ✓") {
+			continue
+		} else if line != "✓ Server ready" {
+			p.meter.Close()
+			fmt.Fprintln(os.Stdout, line)
+		}
+	}
+	return len(data), nil
+}
+
 func executeHost(ctx context.Context, args []string, user string, req request, w io.Writer) error {
 	data, err := json.Marshal(req)
 	if err != nil {
@@ -155,7 +184,10 @@ func runHostAction(ctx context.Context, file, action string, dry, yes, offline, 
 		return executeHost(ctx, args, c.Server.User, req, os.Stdout)
 	}
 	var buf bytes.Buffer
-	if err := executeHost(ctx, args, c.Server.User, req, &buf); err != nil {
+	scan := console.Start(os.Stdout, "Inspecting server")
+	err = executeHost(ctx, args, c.Server.User, req, &buf)
+	scan.Close()
+	if err != nil {
 		return err
 	}
 	var plan struct {
@@ -199,6 +231,14 @@ func runHostAction(ctx context.Context, file, action string, dry, yes, offline, 
 	}
 	req.Action = "apply"
 	req.Approved = plan.Steps
+	if meter := console.Start(os.Stdout, "Preparing server"); meter != nil {
+		err = executeHost(ctx, args, c.Server.User, req, &setupProgress{meter: meter, steps: plan.Steps})
+		meter.Close()
+		if err == nil {
+			fmt.Println(console.Color(os.Stdout, "1;92", "✓ Server ready"))
+		}
+		return err
+	}
 	return executeHost(ctx, args, c.Server.User, req, os.Stdout)
 }
 

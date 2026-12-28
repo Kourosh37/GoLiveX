@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Kourosh37/GoLiveX/internal/acquire"
-	"github.com/spf13/cobra"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +15,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Kourosh37/GoLiveX/internal/acquire"
+	"github.com/Kourosh37/GoLiveX/internal/console"
+	"github.com/spf13/cobra"
 )
 
 type bundleFile struct {
@@ -193,7 +195,9 @@ func offlineCommand(ctx context.Context, file *string) *cobra.Command {
 			}
 		}
 		req.Dry = false
-		_, e = s.call(ctx, "bundle", req, io.TeeReader(io.MultiReader(readers...), &uploadProgress{name: "offline", start: time.Now(), total: total}))
+		meter := console.Start(os.Stderr, "Sending offline bundle")
+		_, e = s.call(ctx, "bundle", req, io.TeeReader(io.MultiReader(readers...), &uploadProgress{meter: meter, name: "offline", start: time.Now(), total: total}))
+		meter.Close()
 		if e == nil {
 			fmt.Fprintln(cmd.OutOrStdout(), "Bundle installed. Review glx setup --offline --dry-run.")
 		}

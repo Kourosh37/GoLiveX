@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/Kourosh37/GoLiveX/internal/ci"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
 )
@@ -160,18 +160,27 @@ func connect(c config, file string) (connection, error) {
 // Frame helper and request separately from binary image data. No secrets in argv.
 func (s connection) call(ctx context.Context, action string, r rollout, body io.Reader) (remoteState, error) {
 	var result remoteState
-	script := hostScript + "\n" + deployScript + "\n"
-	if action == "adopt" {
-		script += adoptScript
-	} else if action == "observe" {
-		script += observationScript
-	} else if action == "security" {
-		script += securityScript
+	var script string
+	upload := action == "missing" || action == "chunks" || action == "assemble"
+	if upload {
+		script = transferHelper()
 	} else {
-		script += operationsScript + "\n" + snapshotScript
+		script = hostScript + "\n" + deployScript + "\n"
+		if action == "adopt" {
+			script += adoptScript
+		} else if action == "observe" {
+			script += observationScript
+		} else if action == "security" {
+			script += securityScript
+		} else {
+			script += operationsScript + "\n" + snapshotScript
+		}
+		script += "\nserve()\n"
 	}
-	script += "\nserve()\n"
 	bootstrap := fmt.Sprintf("import sys;helper=sys.stdin.buffer.read(%d);exec(helper)", len(script))
+	if upload {
+		bootstrap = fmt.Sprintf("import gzip,sys;exec(gzip.decompress(sys.stdin.buffer.read(%d)))", len(script))
+	}
 	command := "python3 -I -c '" + bootstrap + "'"
 	if s.user != "root" {
 		command = "sudo -n " + command
@@ -211,6 +220,22 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		Data              []byte
 		State             remoteState
 	}
+	var meter *console.Progress
+	if r.output == nil && action != "chunks" && action != "bundle" {
+		label := strings.ReplaceAll(action, "-", " ")
+		switch action {
+		case "missing":
+			label = "checking cached layers"
+		case "assemble":
+			label = "loading image"
+		case "hub-image":
+			label = "resolving image"
+		case "activate":
+			label = "activating release"
+		}
+		meter = console.Start(os.Stderr, "Server · "+label)
+		defer meter.Close()
+	}
 	decoder := json.NewDecoder(stdout)
 	start := time.Now()
 	for {
@@ -232,6 +257,10 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 				cmd.Wait()
 				return result, err
 			}
+			continue
+		}
+		if meter != nil {
+			meter.Set(response.Step, 0, 0)
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "%s · %s · %s elapsed\n", r.Root, response.Step, time.Since(start).Round(time.Millisecond))
@@ -359,7 +388,9 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 	owners := map[string]bool{}
 	for _, name := range order {
 		j := &job{name: name, dir: targets[name], work: filepath.Join(temp, name), refs: map[string]string{}}
+		snap := console.Start(os.Stderr, "Collecting inputs · "+j.name)
 		hash, manifest, e := ci.DeploymentSnapshot(ctx, j.dir, j.work)
+		snap.Close()
 		if e != nil {
 			return e
 		}
@@ -513,20 +544,32 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 				}
 			}
 		}
-		fmt.Fprintf(os.Stderr, "%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, changes)
+		compact := !o.dry && console.Interactive(os.Stderr)
+		if compact {
+			fmt.Fprintf(os.Stderr, "%s  %s · %s · %d image changes\n", console.Color(os.Stderr, "1;96", j.name), j.action, c.Server.Host, changes)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s · %s · %s:%s · %s · source %.12s · %d bytes free · estimated %d images to change (compressed size unknown)\n", j.name, j.action, c.Server.Host, j.req.Root, j.state.Platform, j.req.Source, j.state.Free, changes)
+		}
 		if o.dry && changes > 0 {
 			j.transferEstimate(ctx)
 		}
 		a := (reviewProject{name: j.name, cfg: c, stack: j.stack}).estimate()
-		fmt.Fprintf(os.Stderr, "  demand estimate · %.2f CPUs · %d MiB RAM · %d MiB disk · %s\n", a.CPUs, a.MemoryMiB, a.DiskMiB, a.Basis)
+		if !compact {
+			fmt.Fprintf(os.Stderr, "  demand estimate · %.2f CPUs · %d MiB RAM · %d MiB disk · %s\n", a.CPUs, a.MemoryMiB, a.DiskMiB, a.Basis)
+		}
 		if int64(a.DiskMiB) > j.state.Free>>20 || j.state.Memory > 0 && int64(a.MemoryMiB) > j.state.Memory>>20 {
 			fmt.Fprintln(os.Stderr, "  warning · estimate exceeds available resources")
 		}
-		fmt.Fprintln(os.Stderr, "  dependencies", c.deps(j.name), "· private network · data", j.req.Root+"/data", "· existing secrets preserved unless replacement approved")
+		if !compact {
+			fmt.Fprintln(os.Stderr, "  dependencies", c.deps(j.name), "· private network · data", j.req.Root+"/data", "· existing secrets preserved unless replacement approved")
+		}
 		for _, name := range slices.Sorted(maps.Keys(j.stack.Services)) {
 			svc := j.stack.Services[name]
 			for _, port := range svc.Ports {
 				fmt.Fprintln(os.Stderr, "  publish", name, port)
+			}
+			if compact {
+				continue
 			}
 			for _, mount := range svc.Volumes {
 				fmt.Fprintln(os.Stderr, "  persistent", name, mount)
@@ -535,8 +578,10 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		for _, route := range j.req.Routes {
 			fmt.Fprintf(os.Stderr, "  %s%s → %s:%d\n", route.Domain, route.Path, route.Service, route.Port)
 		}
-		for _, network := range slices.Sorted(maps.Keys(j.networks)) {
-			fmt.Fprintln(os.Stderr, "  network", network)
+		if !compact {
+			for _, network := range slices.Sorted(maps.Keys(j.networks)) {
+				fmt.Fprintln(os.Stderr, "  network", network)
+			}
 		}
 		if len(j.req.Routes) > 0 {
 			fmt.Fprintln(os.Stderr, "  Caddy · HTTPS policy", c.Proxy.HTTPS)
@@ -554,7 +599,9 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 				fmt.Fprintln(os.Stderr, "  Migration inputs changed · verify backup and compatibility before activation")
 			}
 		}
-		fmt.Fprintln(os.Stderr, "  Strategy", j.req.Strategy, "· automatic recovery requested", j.req.AutoRollback)
+		if !compact || j.req.AutoRollback || j.req.Strategy != "recreate" {
+			fmt.Fprintln(os.Stderr, "  Strategy", j.req.Strategy, "· automatic recovery requested", j.req.AutoRollback)
+		}
 	}
 	if o.dry {
 		if o.jsonOut {
@@ -636,9 +683,11 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 			return e
 		}
 	}
-	fmt.Fprintln(os.Stderr, "Deployment summary")
+	if !console.Interactive(os.Stderr) {
+		fmt.Fprintln(os.Stderr, "Deployment summary")
+	}
 	for _, j := range jobs {
-		fmt.Fprintln(os.Stderr, " ", j.name, results[j.name])
+		fmt.Fprintf(os.Stderr, "%s  %s · %s sent\n", console.Color(os.Stderr, "1;96", j.name), results[j.name], transferSize(j.req.Transferred))
 	}
 	return err
 }
@@ -833,8 +882,23 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 			if b.Target != "" {
 				args = append(args, "--target", b.Target)
 			}
-			fmt.Fprintln(os.Stderr, "Building", j.name, name, j.state.Platform)
-			if _, e := dockerOutput(ctx, append(args, filepath.Join(j.work, b.Context))...); e != nil {
+			meter := console.Start(os.Stderr, "Building · "+j.name+" / "+name)
+			if meter == nil {
+				fmt.Fprintln(os.Stderr, "Building", j.name, name, j.state.Platform)
+			}
+			if meter != nil {
+				args = append(args, "--progress=rawjson")
+			}
+			build := exec.CommandContext(ctx, "docker", append(args, filepath.Join(j.work, b.Context))...)
+			if meter != nil {
+				build.Stderr = &buildProgress{meter: meter, out: io.Discard, done: map[string]bool{}}
+			}
+			e := build.Run()
+			meter.Close()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if e != nil {
 				return fmt.Errorf("check BuildKit and %s support: %w", j.state.Platform, e)
 			}
 		} else if j.req.Images[name] != "" {
@@ -852,7 +916,9 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 					continue
 				}
 			}
+			pull := console.Start(os.Stderr, "Resolving image · "+name)
 			id, e := acquire.Resolve(ctx, acquire.Docker, ref, j.state.Platform, public, j.cachedOnly)
+			pull.Close()
 			if e != nil && public && !j.req.Offline {
 				remote, err := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, j.state.Platform)}}, nil)
 				if err == nil && knownID(ref, j.state.Platform, remote.Images["image"]) {
@@ -905,11 +971,13 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 			return e
 		}
 		var a artifact
+		packing := console.Start(os.Stderr, "Packing · "+j.name+" / "+name)
 		if j.promotion != nil {
 			a, e = j.promotion.archive(ctx, id, dir)
 		} else {
 			a, e = cachedArchive(ctx, id, dir, resume)
 		}
+		packing.Close()
 		if e != nil {
 			return e
 		}
@@ -917,7 +985,9 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 		if space > inventory.Free {
 			return errors.New("insufficient target disk space")
 		}
-		fmt.Fprintf(os.Stderr, "%s · %s · measured %d compressed bytes\n", j.name, name, a.Bytes)
+		if packing == nil {
+			fmt.Fprintf(os.Stderr, "%s · %s · measured %d compressed bytes\n", j.name, name, a.Bytes)
+		}
 		j.uploads = append(j.uploads, a)
 	}
 	doc := map[string]any{"services": j.stack.Services}
@@ -944,18 +1014,18 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 }
 
 type uploadProgress struct {
-	name        string
-	start, last time.Time
-	total, n    int64
+	meter    *console.Progress
+	name     string
+	start    time.Time
+	total, n int64
 }
 
 func (p *uploadProgress) Write(b []byte) (int, error) {
 	p.n += int64(len(b))
-	if time.Since(p.last) > time.Second || p.n == p.total {
-		elapsed := time.Since(p.start)
-		speed := float64(p.n) / elapsed.Seconds()
-		fmt.Fprintf(os.Stderr, "%s · %d/%d bytes · %.1f MiB/s · ETA %.1fs · elapsed %s\n", p.name, p.n, p.total, speed/(1<<20), float64(p.total-p.n)/speed, elapsed.Round(time.Millisecond))
-		p.last = time.Now()
+	if p.meter != nil {
+		p.meter.Set(fmt.Sprintf("Sending · %s · %.1f MiB/s", p.name, float64(p.n)/(1<<20)/max(0.001, time.Since(p.start).Seconds())), p.n, p.total)
+	} else if p.n == p.total {
+		fmt.Fprintf(os.Stderr, "%s · %d bytes sent\n", p.name, p.n)
 	}
 	return len(b), nil
 }

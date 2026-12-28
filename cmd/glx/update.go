@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Kourosh37/GoLiveX/internal/console"
 )
 
 const repo = "Kourosh37/GoLiveX"
@@ -86,9 +88,11 @@ func update(ctx context.Context) error {
 		}
 		return nil
 	}}
-	fmt.Println("GoLiveX · Checking GitHub Releases…")
+	meter := console.Start(os.Stderr, "Checking GitHub Releases")
 	var buf bytes.Buffer
-	if err := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20, false); err != nil {
+	fetchErr := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20, false)
+	meter.Close()
+	if err := fetchErr; err != nil {
 		return err
 	}
 	var release struct {

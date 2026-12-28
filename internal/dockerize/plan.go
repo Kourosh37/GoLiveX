@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Kourosh37/GoLiveX/internal/analyze"
+	"github.com/Kourosh37/GoLiveX/internal/buildinput"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -163,57 +164,10 @@ func New(r analyze.Report, files map[string]bool, o Options) (Plan, error) {
 	if e := plan.recipe(f, files); e != nil {
 		return plan, e
 	}
-	plan.Files[".dockerignore"] = ignore
+	plan.Files[".dockerignore"] = buildinput.Ignore(plan.Runtime, files["composer.json"])
 	plan.config(f)
 	return plan, nil
 }
-
-const ignore = `**/.git
-**/.golivex
-**/*.glx
-**/database.dump
-**/database.dump.*
-**/.env*
-**/*.env
-**/.npmrc
-**/.netrc
-**/.ssh
-**/.docker
-**/.aws
-**/.kube
-**/.gnupg
-**/*.pem
-**/*.key
-**/*.p12
-**/*.pfx
-**/certs
-**/certificates
-**/id_rsa
-**/id_ed25519
-**/credentials.json
-**/secrets
-**/node_modules
-**/.venv
-**/venv
-**/__pycache__
-**/.next
-**/.nuxt
-**/.output
-**/target
-**/dist
-**/coverage
-**/*.log
-**/*.sqlite*
-**/*.db
-**/data
-**/uploads
-**/backups
-Dockerfile
-compose*.y*ml
-docker-compose*.y*ml
-glx-*.yaml
-golivex.yaml
-`
 
 func (p *Plan) config(f facts) {
 	keys := map[string]bool{}

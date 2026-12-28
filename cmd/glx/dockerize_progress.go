@@ -10,11 +10,14 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Kourosh37/GoLiveX/internal/console"
 )
 
 // BuildKit emits raw command output and environment data as well as status.
 // Forward only known operation types, counters and cache hits.
 type buildProgress struct {
+	meter   *console.Progress
 	out     io.Writer
 	pending []byte
 	done    map[string]bool
@@ -41,8 +44,8 @@ func (p *buildProgress) Write(data []byte) (int, error) {
 func (p *buildProgress) event(data []byte) {
 	var event struct {
 		Vertexes []struct {
-			Digest, Name, Completed, Error string
-			Cached                         bool
+			Digest, Name, Started, Completed, Error string
+			Cached                                  bool
 		}
 		Statuses []struct {
 			ID, Completed string
@@ -53,7 +56,15 @@ func (p *buildProgress) event(data []byte) {
 		return
 	}
 	for _, v := range event.Vertexes {
-		if p.done[v.Digest] || v.Completed == "" {
+		if p.done[v.Digest] {
+			continue
+		}
+		if v.Completed == "" {
+			if p.meter != nil && v.Started != "" {
+				if m := buildStep.FindStringSubmatch(v.Name); m != nil {
+					p.meter.Set("Building · "+m[1]+" "+m[2], 0, 0)
+				}
+			}
 			continue
 		}
 		p.done[v.Digest] = true
@@ -65,11 +76,15 @@ func (p *buildProgress) event(data []byte) {
 			if v.Error != "" {
 				state = "failed"
 			}
+			if p.meter != nil {
+				p.meter.Set("Build · "+m[1]+" "+m[2]+" · "+state, 0, 0)
+				continue
+			}
 			fmt.Fprintf(p.out, "  BuildKit · %s %s · %s\n", m[1], m[2], state)
 		}
 	}
 	for _, v := range event.Statuses {
-		if strings.HasPrefix(v.ID, "transferring context") && v.Completed != "" && v.Current > 0 {
+		if p.meter == nil && strings.HasPrefix(v.ID, "transferring context") && v.Completed != "" && v.Current > 0 {
 			fmt.Fprintf(p.out, "  Context transferred · %d bytes\n", v.Current)
 		}
 	}

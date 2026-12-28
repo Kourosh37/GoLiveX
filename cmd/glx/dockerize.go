@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Kourosh37/GoLiveX/internal/analyze"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/Kourosh37/GoLiveX/internal/dockerize"
 	"github.com/spf13/cobra"
 )
@@ -71,7 +72,9 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 	if e != nil {
 		return e
 	}
+	scan := console.Start(d.out, "Inspecting project")
 	r, e := analyze.Scan(ctx, dir, false)
+	scan.Close()
 	if e != nil {
 		return e
 	}
@@ -100,11 +103,11 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 	if e != nil {
 		return e
 	}
-	fmt.Fprintf(d.out, "GoLiveX · %s · %s · HTTP %d%s\n", dir, p.Runtime, p.Port, p.Health)
+	fmt.Fprintf(d.out, "%s · %s · HTTP %d%s · %s\n", console.Color(d.out, "1;96", "GoLiveX"), p.Runtime, p.Port, p.Health, dir)
 	for _, note := range p.Notes {
-		fmt.Fprintln(d.out, " !", note)
+		fmt.Fprintln(d.out, console.Color(d.out, "33", "!"), note)
 	}
-	changes, e := preview(dir, p.Files, d.out)
+	changes, e := preview(dir, p.Files, d.out, g.dry)
 	if e != nil {
 		return e
 	}
@@ -122,9 +125,11 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 	if e != nil {
 		return fmt.Errorf("generated configuration rejected: %w", e)
 	}
-	fmt.Fprintln(d.out, "✓ Deployment schema valid")
+	if g.dry {
+		fmt.Fprintln(d.out, "✓ Deployment schema valid")
+	}
 	if g.verify {
-		fmt.Fprintln(d.out, "Verification runs project build scripts and application code. Use trusted sources. Docker keeps downloaded images and build cache. Test services use internal networking and disposable volumes.")
+		fmt.Fprintln(d.out, "Verification runs trusted project code. Docker keeps images and build cache.")
 		if g.network {
 			fmt.Fprintln(d.out, "Build commands may download dependencies and send data externally. Download size depends on the package manager.")
 		}
@@ -135,7 +140,7 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 	if len(changes) > 0 {
 		for _, v := range changes {
 			if v.before != nil && !g.force {
-				return fmt.Errorf("%s differs. Original preserved. Review the preview and use --force to allow replacement", v.name)
+				return fmt.Errorf("%s differs. Original preserved. Review with --dry-run and use --force to allow replacement", v.name)
 			}
 		}
 		if !g.yes {
@@ -156,7 +161,7 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 		if e = writeChanges(ctx, dir, changes); e != nil {
 			return e
 		}
-		fmt.Fprintf(d.out, "✓ Wrote %d files. Review generated settings and supply runtime keys before deploying.\n", len(changes))
+		fmt.Fprintf(d.out, console.Color(d.out, "1;92", "✓")+" Wrote %d files. Review generated settings and supply runtime keys before deploying.\n", len(changes))
 	}
 	if !g.verify {
 		if _, lookupErr := exec.LookPath("docker"); lookupErr != nil {
@@ -190,8 +195,9 @@ func existing(file string) ([]byte, error) {
 	}
 	return os.ReadFile(file)
 }
-func preview(dir string, files map[string]string, out io.Writer) ([]fileChange, error) {
+func preview(dir string, files map[string]string, out io.Writer, full bool) ([]fileChange, error) {
 	var changes []fileChange
+	var create, replace []string
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		old, e := existing(filepath.Join(dir, name))
 		if e != nil {
@@ -202,6 +208,14 @@ func preview(dir string, files map[string]string, out io.Writer) ([]fileChange, 
 			continue
 		}
 		changes = append(changes, fileChange{name, old, next})
+		if !full {
+			if old == nil {
+				create = append(create, name)
+			} else {
+				replace = append(replace, name)
+			}
+			continue
+		}
 		if old == nil {
 			fmt.Fprintln(out, "--- /dev/null")
 		} else {
@@ -211,6 +225,12 @@ func preview(dir string, files map[string]string, out io.Writer) ([]fileChange, 
 		for _, line := range strings.Split(strings.TrimSuffix(files[name], "\n"), "\n") {
 			fmt.Fprintln(out, "+"+line)
 		}
+	}
+	if len(create) > 0 {
+		fmt.Fprintln(out, console.Color(out, "36", "Create"), strings.Join(create, ", "))
+	}
+	if len(replace) > 0 {
+		fmt.Fprintln(out, console.Color(out, "33", "Replace"), strings.Join(replace, ", "))
 	}
 	if len(changes) == 0 {
 		fmt.Fprintln(out, "✓ No file changes")

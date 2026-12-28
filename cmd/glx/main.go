@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/spf13/cobra"
 	"os"
 	"os/signal"
 	"runtime"
+
+	"github.com/Kourosh37/GoLiveX/internal/console"
+	"github.com/spf13/cobra"
 )
 
 var version = "dev"
@@ -80,7 +82,7 @@ func main() {
 		os.Exit(130)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "✗", err)
+		fmt.Fprintln(os.Stderr, console.Color(os.Stderr, "1;91", "✗"), err)
 		os.Exit(1)
 	}
 }
