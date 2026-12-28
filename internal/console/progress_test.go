@@ -33,3 +33,21 @@ func TestProgress(t *testing.T) {
 		t.Fatal(b.String())
 	}
 }
+
+func TestTransferFrame(t *testing.T) {
+	for _, w := range []int{8, 20, 36, 43, 80, 120} {
+		for _, done := range []bool{false, true} {
+			sizes := "24.00 MiB / 48.00 MiB"
+			if done {
+				sizes = "48.00 MiB / 48.00 MiB"
+			}
+			line := render("Sending · app · 1.0 MiB/s", sizes, 24, 48, w, 1, time.Second, false, done)
+			if ansi.StringWidth(line) > w || w >= 36 && !strings.Contains(line, sizes) {
+				t.Fatal(w, line)
+			}
+			if w >= 36 && done && (!strings.Contains(line, "100%") || !strings.HasPrefix(line, "✓")) {
+				t.Fatal(w, line)
+			}
+		}
+	}
+}

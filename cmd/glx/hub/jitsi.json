@@ -8,7 +8,7 @@
   "memory": 4096,
   "disk": 4096,
   "cpu": 2,
-  "notes": "Requires HTTPS, a reachable advertised IP and direct UDP forwarding. Internal auth. Register moderators with prosodyctl. No TURN relay, STUN discovery or P2P. Check media from two clients.",
+  "notes": "Requires HTTPS, a reachable advertised IP and direct UDP forwarding. Internal auth. Sign in with the moderator account chosen at installation. No TURN relay, STUN discovery or P2P. Check media from two clients.",
   "private": false,
   "images": {
     "web": {

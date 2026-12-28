@@ -8,7 +8,7 @@
   "memory": 128,
   "disk": 1024,
   "cpu": 1,
-  "notes": "Initial random admin password is in the private first-start container log. Rotate immediately. Only the files directory is shared.",
+  "notes": "Sign in with the administrator account chosen at installation. Only the files directory is shared.",
   "private": false,
   "images": {
     "web": {

@@ -296,7 +296,7 @@ func (j *job) upload(ctx context.Context, s connection, a artifact) error {
 			}
 			missing = missing[n:]
 		}
-		meter.Close()
+		meter.Finish(e == nil && size > 0)
 		j.req.Transferred += progress.n
 		if e == nil {
 			_, e = s.call(ctx, "assemble", r, nil)

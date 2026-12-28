@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
-	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 )
 
@@ -195,9 +194,7 @@ func offlineCommand(ctx context.Context, file *string) *cobra.Command {
 			}
 		}
 		req.Dry = false
-		meter := console.Start(os.Stderr, "Sending offline bundle")
-		_, e = s.call(ctx, "bundle", req, io.TeeReader(io.MultiReader(readers...), &uploadProgress{meter: meter, name: "offline", start: time.Now(), total: total}))
-		meter.Close()
+		_, e = s.call(ctx, "bundle", req, io.MultiReader(readers...))
 		if e == nil {
 			fmt.Fprintln(cmd.OutOrStdout(), "Bundle installed. Review glx setup --offline --dry-run.")
 		}

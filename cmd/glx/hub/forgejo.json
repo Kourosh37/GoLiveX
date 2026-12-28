@@ -8,7 +8,7 @@
   "memory": 512,
   "disk": 2048,
   "cpu": 1,
-  "notes": "Registration disabled. Create the first admin with glx app admin INSTANCE USER EMAIL. Git SSH uses a separate published TCP port. Back up /data before upgrades.",
+  "notes": "Registration disabled. The installer creates the first administrator. Git SSH uses a separate published TCP port. Back up /data before upgrades.",
   "private": false,
   "images": {
     "web": {

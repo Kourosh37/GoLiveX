@@ -9,7 +9,6 @@ glx app info jitsi
 glx app browse --server iran
 glx app install forgejo --server iran
 glx app install forgejo --name team-git --server iran
-glx app admin team-git owner owner@example.org --server iran
 glx app install filebrowser --server iran
 glx app install jitsi --advertise-ip 192.0.2.10 --server iran
 glx app install rocketchat --domain chat.example.org --server iran
@@ -18,14 +17,24 @@ glx app installed --server iran
 
 The dashboard Actions menu opens the browser. Choose a unique lowercase instance name starting with a letter, up to 48 letters, digits or hyphens. The installer writes generated files below `.golivex/hub`, registers a workspace project and reserves `/opt/glx-INSTANCE` on the target. Each instance has its own data, Compose project, environment and release state. Keep generated files intact. Retry with the same options after correcting a failed prerequisite. Check [recovery](reliability.md) if a release is pending.
 
+## First account
+
+First-time installation requires an interactive terminal. Each new instance, including each app in a pack, asks for a username and a hidden password with confirmation. Use 1–32 ASCII letters or digits with optional internal hyphens or underscores. Passwords require at least 12 characters and at most 72 UTF-8 bytes. Updates and reinstalls with retained instance state preserve existing accounts. Use the app's recovery procedure to reset a forgotten password.
+
+GoLiveX sends account data over SSH during activation. File Browser receives a bcrypt hash generated locally. Rocket.Chat receives the password in the temporary web container environment. Operators with Docker access can inspect it during setup. GoLiveX recreates that container without the initial credentials and checks login. New installs keep the chosen password out of the generated project and server `.env`.
+
+To add another Forgejo administrator later, run `glx app admin team-git owner owner@example.org --server iran` in a private terminal and change the temporary password.
+
+## Network and app requirements
+
 With Caddy, configure DNS for each name under the profile domain or use `--domain`. Without a proxy, Forgejo and File Browser bind the web port to loopback. Forward the displayed port via SSH. Review published SSH and UDP ports in the host firewall.
 
 | App | Pinned release | First use and limits |
 |---|---|---|
-| [Forgejo](https://forgejo.org/docs/latest/admin/installation/docker/) | 15.0.4 | SQLite. Registration disabled. Create the first admin in a private terminal and change the temporary password. Git SSH has a separate TCP port. |
-| [File Browser](https://filebrowser.org/) | 2.61.2 | Read the initial admin password privately on the host with `docker compose logs web` in the instance directory. Rotate immediately. Only data/files maps to /srv. |
-| [Jitsi Meet](https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-docker/) | stable-10655 | HTTPS required. Replace the example IP with the reachable media address. Forward the assigned UDP port unchanged. Register a moderator using Prosody inside the prosody service. Guests can join. Test two clients across networks. TURN and STUN discovery are absent. |
-| [Rocket.Chat](https://docs.rocket.chat/docs/deploy-with-docker-docker-compose) | 9.1.2 | HTTPS required. Use glxadmin and ADMIN_PASS from the private server .env. Set a real email and rotate credentials. Single MongoDB 8.0.19 replica and private NATS. Check AVX on x86. Complete vendor registration and confirm air-gapped licensing before isolation. |
+| [Forgejo](https://forgejo.org/docs/latest/admin/installation/docker/) | 15.0.4 | SQLite. Registration disabled. Enter an email for the first administrator. Git SSH has a separate TCP port. |
+| [File Browser](https://filebrowser.org/) | 2.61.2 | Sign in as the administrator chosen during installation. Only data/files maps to /srv. |
+| [Jitsi Meet](https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-docker/) | stable-10655 | HTTPS required. Replace the example IP with the reachable media address. Forward the assigned UDP port unchanged. Choose a lowercase moderator username for Prosody. Guests can join. Test two clients across networks. TURN and STUN discovery are absent. |
+| [Rocket.Chat](https://docs.rocket.chat/docs/deploy-with-docker-docker-compose) | 9.1.2 | HTTPS required. Enter an email and display name for the administrator. Single MongoDB 8.0.19 replica and private NATS. Check AVX on x86. Complete vendor registration and confirm air-gapped licensing before isolation. |
 
 All nine images have Linux amd64 and arm64 digest records. Runtime integration tests used amd64. A successful health check covers service readiness. It cannot certify media, delivery of email, license activation or external DNS.
 

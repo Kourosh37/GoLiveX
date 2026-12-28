@@ -31,6 +31,22 @@ class HubTest(unittest.TestCase):
             deploy.hub_manage(dict(req, Action="hub-remove"), base)
             self.assertEqual(data.read_text(), "test")
 
+    def test_first_account_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"):
+            root = Path(tmp)
+            (root/"images").mkdir()
+            (root/".glx-hub.json").write_text(json.dumps(dict(Name="git", App="forgejo")))
+            account = dict(Instance="git", App="forgejo", Username="owner")
+            self.assertEqual(deploy.initial_account(root, dict(Account=account)), account)
+            with self.assertRaises(deploy.Failure):
+                deploy.initial_account(root, {})
+            for path in ("images/active.json", "images/uninstalled.json", ".glx-account.json"):
+                (root/path).write_text("{}")
+                with self.assertRaises(deploy.Failure):
+                    deploy.initial_account(root, dict(Account=account))
+                self.assertIsNone(deploy.initial_account(root, {}))
+                (root/path).unlink()
+
     def test_mismatch(self):
         with self.assertRaises(deploy.Failure), patch.object(deploy, "docker") as docker:
             deploy.hub_image(dict(Hub=dict(Sources=["a@sha256:"+"a"*64, "b@sha256:"+"b"*64]), Offline=False))
@@ -45,10 +61,12 @@ class HubTest(unittest.TestCase):
             with self.subTest(app=app), contextlib.ExitStack() as stack:
                 cleanup = self.addCleanup if idx < 4 else stack.callback
                 manifest = json.loads((Path(__file__).parent.parent/"hub"/(app+".json")).read_text())
-                name = "glxtest"+secrets.token_hex(6)
                 tmp = tempfile.TemporaryDirectory()
                 cleanup(tmp.cleanup)
                 path = Path(tmp.name)/"compose.json"
+                name = deploy.compose_name(path.parent, path)
+                account = dict(App=app, Username="demoowner", Email="owner@example.com", DisplayName="Demo Owner",
+                               Password="Demo$Test!42", Hash="$2b$12$6loVHMVjv6B1QH07kxHQ5Od8P957e.7eNua86UUUmR31P8txr2Zw.")
                 args = ["docker", "compose", "-p", name, "-f", str(path)]
                 volumes = {}
                 services = manifest["services"]
@@ -73,8 +91,11 @@ class HubTest(unittest.TestCase):
                 (path.parent/".env").write_text("".join(k+"="+secrets.token_hex(32)+"\n" for k in manifest["generate"]))
                 path.write_text(json.dumps(dict(services=services, volumes=volumes, networks=dict(default=dict(internal=True)))))
                 cleanup(subprocess.run, args+["down", "-v", "-t", "1"], capture_output=True)
+                deploy.bootstrap_web(path.parent, path, account)
                 subprocess.run(args+["up", "-d", "--pull", "never", "--no-build"], check=True, stdout=subprocess.DEVNULL)
                 cid = subprocess.check_output(args+["ps", "-q", "web"], text=True).strip()
+                env = json.loads(deploy.docker("inspect", cid))[0]["Config"]["Env"]
+                self.assertFalse(any(item.startswith(("FB_PASSWORD=", "ADMIN_PASS=")) for item in env))
                 if not first:
                     first = cid
                 url = "http://web:"+str(manifest["port"])+manifest["check"]
@@ -87,29 +108,25 @@ class HubTest(unittest.TestCase):
                 else:
                     self.fail(url)
                 self.assertEqual(deploy.docker("inspect", "-f", "{{.State.Running}}", first), "true")
+                deploy.provision_account(path.parent, path, account)
                 if app == "forgejo":
                     admin = ("exec", "-u", "git", cid, app, "admin", "user")
                     deploy.docker(*admin, "create", "--username", "testowner", "--email",
-                                  "owner@example.com", "--admin", "--random-password", "--must-change-password=true")
+                                  "second@example.com", "--admin", "--random-password", "--must-change-password=true")
                     self.assertIn("testowner", deploy.docker(*admin, "list"))
                 if app=="rocketchat":
                     self.assertIn("rs0",subprocess.check_output(args+["exec","-T","mongo","mongosh","--quiet","--eval","db.hello().setName"],text=True))
                     self.assertTrue(subprocess.check_output(args+["ps","-q","nats"],text=True).strip())
                 if app == "filebrowser":
-                    import re
-                    log = subprocess.check_output(["docker", "logs", cid], stderr=subprocess.STDOUT, text=True)
-                    pwd = re.search(r"randomly generated password: (\S+)", log)
-                    if not pwd:
-                        self.fail("First-start administrator password missing")
                     probe[-1] = """import http.client,json,sys
 c=http.client.HTTPConnection('web',80,timeout=4)
-c.request('POST','/api/login',json.dumps(dict(username='admin',password=sys.stdin.read())),{'Content-Type':'application/json'})
+c.request('POST','/api/login',json.dumps(dict(username='demoowner',password=sys.stdin.read())),{'Content-Type':'application/json'})
 r=c.getresponse()
 assert r.status==200,r.status
 jwt=r.read().decode()
 c.request('GET','/api/resources/',headers={'X-Auth':jwt})
 assert c.getresponse().status==200"""
-                    subprocess.run(probe[:2]+["-i"]+probe[2:],input=pwd[1].encode(),check=True)
+                    subprocess.run(probe[:2]+["-i"]+probe[2:],input=account["Password"].encode(),check=True)
                 if app == "jitsi":
                     probe[-1] = """import http.client
 c = http.client.HTTPConnection('web',80,timeout=5)

@@ -8,7 +8,7 @@
   "memory": 4096,
   "disk": 8192,
   "cpu": 2,
-  "notes": "Use glxadmin and ADMIN_PASS from the private server .env. Set a real email and rotate the password. Complete vendor registration. Air-gapped use depends on your plan and activation. Single MongoDB replica, no HA. Requires AVX on x86.",
+  "notes": "Sign in with the administrator account chosen at installation. Complete vendor registration. Air-gapped use depends on your plan and activation. Single MongoDB replica, no HA. Requires AVX on x86.",
   "images": {
     "web": {
       "ref": "rocketchat/rocket.chat:9.1.2",
@@ -43,10 +43,6 @@
         "DEPLOY_PLATFORM": "compose",
         "MONGO_URL": "mongodb://glx:${MONGO_PASSWORD}@mongo:27017/rocketchat?authSource=admin&replicaSet=rs0",
         "TRANSPORTER": "monolith+nats://nats:4222",
-        "ADMIN_USERNAME": "glxadmin",
-        "ADMIN_NAME": "Administrator",
-        "ADMIN_PASS": "${ADMIN_PASS}",
-        "ADMIN_EMAIL": "admin@@HOST@",
         "REG_TOKEN": "${REG_TOKEN:-}",
         "ROCKETCHAT_LICENSE": "${ROCKETCHAT_LICENSE:-}"
       },
@@ -129,8 +125,7 @@
   },
   "check": "/api/info",
   "generate": [
-    "MONGO_PASSWORD",
-    "ADMIN_PASS"
+    "MONGO_PASSWORD"
   ],
   "https": true
 }

@@ -1,4 +1,4 @@
-// Package console draws transient status on interactive terminals only.
+// Package console draws live status on interactive terminals only.
 package console
 
 import (
@@ -33,7 +33,9 @@ type Progress struct {
 	mu             sync.Mutex
 	label          string
 	current, total int64
-	stop, done     chan struct{}
+	stop           chan bool
+	done           chan struct{}
+	sizes          string
 	once           sync.Once
 }
 
@@ -42,7 +44,7 @@ func Start(w io.Writer, label string) *Progress {
 		return nil
 	}
 	f := w.(*os.File)
-	p := &Progress{label: label, stop: make(chan struct{}), done: make(chan struct{})}
+	p := &Progress{label: label, stop: make(chan bool), done: make(chan struct{})}
 	go p.run(f)
 	return p
 }
@@ -54,11 +56,20 @@ func (p *Progress) Set(label string, current, total int64) {
 	p.label, p.current, p.total = label, current, total
 	p.mu.Unlock()
 }
-func (p *Progress) Close() {
+func (p *Progress) Bytes(label, sizes string, n, total int64) {
 	if p == nil {
 		return
 	}
-	p.once.Do(func() { close(p.stop); <-p.done; owner.Unlock() })
+	p.mu.Lock()
+	p.label, p.sizes, p.current, p.total = label, sizes, n, total
+	p.mu.Unlock()
+}
+func (p *Progress) Close() { p.Finish(false) }
+func (p *Progress) Finish(success bool) {
+	if p == nil {
+		return
+	}
+	p.once.Do(func() { p.stop <- success; <-p.done; owner.Unlock() })
 }
 
 func (p *Progress) run(f *os.File) {
@@ -68,28 +79,42 @@ func (p *Progress) run(f *os.File) {
 	start := time.Now()
 	drawn := false
 	for i := 0; ; i++ {
+		finished, success := false, false
 		select {
-		case <-p.stop:
+		case success = <-p.stop:
+			finished = true
+		case <-ticker.C:
+		}
+		width, _, err := term.GetSize(f.Fd())
+		p.mu.Lock()
+		label, sizes, n, total := p.label, p.sizes, p.current, p.total
+		p.mu.Unlock()
+		complete := finished && success && (drawn || sizes != "") && (sizes == "" || n == total)
+		if finished && !complete {
 			if drawn {
 				fmt.Fprint(f, "\r\033[2K")
 			}
 			return
-		case <-ticker.C:
-			width, _, err := term.GetSize(f.Fd())
-			if err != nil || width < 8 {
-				continue
-			}
-			p.mu.Lock()
-			label, current, total := p.label, p.current, p.total
-			p.mu.Unlock()
-			_, plain := os.LookupEnv("NO_COLOR")
-			fmt.Fprint(f, "\r\033[2K", frame(label, current, total, width-1, i, time.Since(start), !plain))
-			drawn = true
 		}
+		if err != nil || width < 8 {
+			if finished {
+				return
+			}
+			continue
+		}
+		_, plain := os.LookupEnv("NO_COLOR")
+		fmt.Fprint(f, "\r\033[2K", render(label, sizes, n, total, width-1, i, time.Since(start), !plain, complete))
+		if finished {
+			fmt.Fprintln(f)
+			return
+		}
+		drawn = true
 	}
 }
-
 func frame(label string, n, total int64, width, i int, elapsed time.Duration, color bool) string {
+	return render(label, "", n, total, width, i, elapsed, color, false)
+}
+func render(label, sizes string, n, total int64, width, i int, elapsed time.Duration, color, complete bool) string {
 	label = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -98,6 +123,10 @@ func frame(label string, n, total int64, width, i int, elapsed time.Duration, co
 	}, ansi.Strip(label))
 	spin := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 	prefix := string(spin[i%len(spin)]) + " "
+	if complete {
+		prefix = "✓ "
+		n, total = 1, 1
+	}
 	tail := fmt.Sprintf(" %ds", int(elapsed.Seconds()))
 	size := min(22, width/4)
 	bar := ""
@@ -113,7 +142,24 @@ func frame(label string, n, total int64, width, i int, elapsed time.Duration, co
 		}
 		bar = strings.Repeat("─", pos) + "━━━" + strings.Repeat("─", size-3-pos)
 	}
-	if width < 36 {
+	if sizes != "" {
+		tail = " " + sizes + tail
+		sizeLimit := width - ansi.StringWidth(prefix+tail) - 10
+		if sizeLimit < 4 {
+			bar = ""
+		} else if len([]rune(bar)) > sizeLimit {
+			full := int(float64(sizeLimit) * float64(n) / float64(max(total, 1)))
+			full = min(sizeLimit, max(0, full))
+			bar = strings.Repeat("━", full) + strings.Repeat("─", sizeLimit-full)
+		}
+		if ansi.StringWidth(prefix+tail) > width {
+			tail = " " + sizes
+		}
+		if ansi.StringWidth(prefix+tail) > width {
+			return ansi.Truncate(prefix+sizes, width, "…")
+		}
+	}
+	if width < 36 || bar == "" {
 		bar = ""
 	} else {
 		bar = " " + bar

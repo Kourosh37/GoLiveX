@@ -69,7 +69,7 @@ func (o *output) line(msg string) {
 		o.meter.Set(o.prefix+strings.TrimPrefix(msg, "› "), int64(o.done), int64(o.total))
 		return
 	}
-	o.meter.Close()
+	o.meter.Finish(strings.HasPrefix(msg, "passed ·") || strings.HasPrefix(msg, "cached ·"))
 	printLine(text)
 }
 func (o *output) detail(name, s string, failed bool) {

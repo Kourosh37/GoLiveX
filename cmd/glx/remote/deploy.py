@@ -826,7 +826,103 @@ def staged_activation(root, req, record, next_file):
             journal(root, record, "pending")
 
 
+def account_needed(root):
+    return not any((root/name).exists() for name in (
+        "images/active.json", "images/uninstalled.json", ".glx-account.json"))
+
+
+def initial_account(root, req):
+    marker = json.loads(read(root/".glx-hub.json") or "{}")
+    account = req.get("Account")
+    if not marker or not account_needed(root):
+        check(not account, "Account already initialized or unmanaged project")
+        return None
+    check(account and account["App"] == marker["App"] and account["Instance"] == marker["Name"],
+          "Use glx app install for the first activation")
+    check(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}", account["Username"]),
+          "Invalid account name")
+    return account
+
+
+def account_input(args, data, timeout=60):
+    # Keep secrets out of command lines, Compose files and the deployment journal.
+    result = subprocess.run(["docker", *args], input=data.encode(), capture_output=True, timeout=timeout)
+    check(result.returncode == 0, "Account setup failed. Check the app requirements and retry privately")
+    return result.stdout.decode()
+
+
+def bootstrap_web(root, file, account):
+    app, user = account["App"], account["Username"]
+    if app == "filebrowser":
+        env = dict(FB_USERNAME=user, FB_PASSWORD=account["Hash"])
+    elif app == "rocketchat":
+        env = dict(ADMIN_USERNAME=user, ADMIN_NAME=account["DisplayName"],
+                   ADMIN_EMAIL=account["Email"], ADMIN_PASS=account["Password"])
+    else:
+        return
+    # Compose interpolates override values. Escape each literal dollar.
+    override = {"services": {"web": {"environment": {k: v.replace("$", "$$") for k, v in env.items()}}}}
+    account_input(["compose", "-p", compose_name(root, file), "--project-directory", str(root),
+                   "--env-file", str(root/".env"), "-f", str(file), "-f", "-", *UP[:-1], "300"],
+                  json.dumps(override), timeout=330)
+    # File Browser has no Compose healthcheck. Wait for quick setup to
+    # create its database before restarting without the bootstrap hash.
+    if app == "filebrowser":
+        cid = compose(root, file, "ps", "-q", "web")
+        docker("exec", cid, "sh", "-ec",
+               "for i in 1 2 3 4 5 6 7 8 9 10; do wget -qO /dev/null http://127.0.0.1/ && exit 0; sleep 1; done; exit 1")
+    # The normal up immediately afterwards recreates web without bootstrap credentials.
+
+
+def account_api(cid, port, path, method, data=None, auth=None, headers=None):
+    info = json.loads(docker("inspect", cid))[0]
+    ip = next(n["IPAddress"] for n in info["NetworkSettings"]["Networks"].values() if n.get("IPAddress"))
+    headers = {"Content-Type": "application/json", **(headers or {})}
+    if auth:
+        headers["Authorization"] = "Basic " + base64.b64encode(auth.encode()).decode()
+    conn = http.client.HTTPConnection(ip, port, timeout=15)
+    try:
+        conn.request(method, path, None if data is None else json.dumps(data), headers)
+        res = conn.getresponse()
+        check(200 <= res.status < 300, "Account verification failed (HTTP %d)" % res.status)
+        return json.loads(res.read() or "{}")
+    finally:
+        conn.close()
+
+
+def provision_account(root, file, account):
+    app, user = account["App"], account["Username"]
+    if app == "jitsi":
+        cid = compose(root, file, "ps", "-q", "prosody")
+        account_input(["exec", "-i", cid, "prosodyctl", "--config", "/config/prosody.cfg.lua",
+                       "register", user, "meet.jitsi"], (account["Password"]+"\n")*2)
+    elif app == "forgejo":
+        cid = compose(root, file, "ps", "-q", "web")
+        result = docker("exec", "--user", "git", cid, "forgejo", "admin", "user", "create",
+                        "--username", user, "--email", account["Email"], "--admin",
+                        "--random-password", "--random-password-length", "32", "--must-change-password=false")
+        # Forgejo's CLI accepts a password only via argv. Use a one-time generated
+        # credential and the local admin API to set the user's chosen password.
+        match = re.search(r"random password is '([^']+)'", result)
+        check(match, "Could not read the temporary Forgejo credential")
+        account_api(cid, 3000, "/api/v1/admin/users/"+user, "PATCH",
+                    dict(login_name=user, source_id=0, password=account["Password"], must_change_password=False),
+                    user+":"+match[1])
+        profile = account_api(cid, 3000, "/api/v1/user", "GET", auth=user+":"+account["Password"])
+        check(profile.get("is_admin"), "Forgejo administrator verification failed")
+    elif app == "rocketchat":
+        cid = compose(root, file, "ps", "-q", "web")
+        result = account_api(cid, 3000, "/api/v1/login", "POST", dict(user=user, password=account["Password"]))
+        check("admin" in result["data"]["me"]["roles"], "Rocket.Chat administrator verification failed")
+        account_api(cid, 3000, "/api/v1/logout", "POST", {},
+                    headers={"X-User-Id": result["data"]["userId"],
+                             "X-Auth-Token": result["data"]["authToken"]})
+    else:
+        check(app == "filebrowser", "Unknown Hub account type")
+
+
 def activate(root, req):
+    account = initial_account(root, req)
     started = time.monotonic()
     images, env, file = root/"images", root/".env", root/"docker-compose.yaml"
     active, pending = images/"active.json", images/"pending.json"
@@ -906,10 +1002,17 @@ def activate(root, req):
             progress("Checking candidate stack")
             staged_activation(root, req, record, next_file)
         else:
+            if account:
+                progress("Preparing first account")
+                bootstrap_web(root, next_file, account)
             progress("Starting services")
             compose(root, next_file, *UP[:-1], "300", *(["--force-recreate"] if req["Force"] else []), timeout=330)
             progress("Checking service health")
             verify(root, next_file, req["Images"], req["Checks"])
+            if account:
+                progress("Setting up "+account["App"]+" account")
+                provision_account(root, next_file, account)
+                write(root/".glx-account.json", json.dumps({"Username": account["Username"]}))
             if req["Routes"] or previous.get("Routes"):
                 proxy_change(req)
     except Exception:
@@ -1223,7 +1326,11 @@ def hub_manage(req, base=Path("/opt")):
     if action == "hub-list":
         return hub_inventory(base)
     if action == "hub-runtime":
-        return dict(Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
+        name = req["Hub"]["Name"]
+        check(re.fullmatch("[a-z][a-z0-9-]{0,47}", name), "Invalid instance")
+        root = base/("glx-"+name)
+        trusted(root, True)
+        return dict(NeedsAccount=account_needed(root), Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
                                  and docker("info", "-f", "{{.ServerVersion}}", optional=True)
                                  and (not req["Domain"] or container())))
     h = req["Hub"]

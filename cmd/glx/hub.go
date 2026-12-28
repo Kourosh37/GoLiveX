@@ -320,9 +320,19 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if e != nil {
 		return e
 	}
-	st, e := s.call(ctx, "hub-runtime", rollout{Domain: h.Domain}, nil)
+	st, e := s.call(ctx, "hub-runtime", rollout{Domain: h.Domain, Hub: &hubRequest{Name: h.Name}}, nil)
 	if e != nil {
 		return e
+	}
+	var account *hubAccount
+	if st.NeedsAccount {
+		if update {
+			return errors.New("finish the first installation with glx app install")
+		}
+		account, e = promptAccount(ctx, cmd, h)
+		if e != nil {
+			return e
+		}
 	}
 	if !st.Healthy {
 		if e = runHostAction(ctx, file, "setup", false, false, offline, true); e != nil {
@@ -336,7 +346,7 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if _, e = s.call(ctx, "hub-init", rollout{Hub: &h}, nil); e != nil {
 		return e
 	}
-	if e = deploy(ctx, file, h.Name, deployOptions{parallel: 1, resume: true, offline: offline}, prompts(cmd)); e != nil {
+	if e = deploy(ctx, file, h.Name, deployOptions{parallel: 1, resume: true, offline: offline, account: account}, prompts(cmd)); e != nil {
 		return e
 	}
 	rows, e := hubList(ctx, s)
@@ -505,7 +515,7 @@ func addHub(parentRoot *cobra.Command, ctx context.Context, file *string) {
 						fmt.Fprintln(out, "Preparing", i.Ref)
 						meter := console.Start(out, "Preparing · "+i.Ref)
 						id, e := acquire.Resolve(ctx, acquire.Docker, i.Image, platform, true, false)
-						meter.Close()
+						meter.Finish(e == nil)
 						if e != nil {
 							return e
 						}
@@ -633,7 +643,7 @@ func hubBrowse(ctx context.Context, file *string) *cobra.Command {
 			}
 			next := root(ctx)
 			next.SetArgs(args)
-			next.SetIn(d.in)
+			next.SetIn(cmd.InOrStdin())
 			next.SetOut(d.out)
 			return next.ExecuteContext(ctx)
 		}

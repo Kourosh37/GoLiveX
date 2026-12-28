@@ -47,7 +47,7 @@ func (m *downloadMeter) Write(p []byte) (int, error) {
 func transfer(dst io.Writer, src io.Reader, total int64) (int64, error) {
 	m := downloadMeter{total: total, meter: console.Start(os.Stderr, "Downloading")}
 	n, err := io.Copy(io.MultiWriter(dst, &m), src)
-	m.meter.Close()
+	m.meter.Finish(err == nil && (total <= 0 || n == total))
 	if err == nil {
 		fmt.Fprintln(os.Stderr, m.line())
 	}

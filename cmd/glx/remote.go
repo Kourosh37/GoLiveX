@@ -186,7 +186,7 @@ func runHostAction(ctx context.Context, file, action string, dry, yes, offline, 
 	var buf bytes.Buffer
 	scan := console.Start(os.Stdout, "Inspecting server")
 	err = executeHost(ctx, args, c.Server.User, req, &buf)
-	scan.Close()
+	scan.Finish(err == nil)
 	if err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func runHostAction(ctx context.Context, file, action string, dry, yes, offline, 
 	req.Approved = plan.Steps
 	if meter := console.Start(os.Stdout, "Preparing server"); meter != nil {
 		err = executeHost(ctx, args, c.Server.User, req, &setupProgress{meter: meter, steps: plan.Steps})
-		meter.Close()
+		meter.Finish(err == nil)
 		if err == nil {
 			fmt.Println(console.Color(os.Stdout, "1;92", "✓ Server ready"))
 		}

@@ -42,7 +42,7 @@ type sandbox struct {
 	out     io.Writer
 }
 
-func (s sandbox) run(ctx context.Context, live bool, args ...string) error {
+func (s sandbox) run(ctx context.Context, live bool, args ...string) (err error) {
 	c := exec.CommandContext(ctx, "docker", args...)
 	c.Dir = s.dir
 	for _, pair := range os.Environ() {
@@ -54,7 +54,7 @@ func (s sandbox) run(ctx context.Context, live bool, args ...string) error {
 	// Never forward application stdout, container logs or arbitrary build output.
 	if args[0] == "buildx" {
 		meter := console.Start(s.out, "Building verification image")
-		defer meter.Close()
+		defer func() { meter.Finish(err == nil) }()
 		c.Stderr = &buildProgress{out: s.out, meter: meter, done: map[string]bool{}}
 	}
 	if live {
@@ -71,12 +71,12 @@ func (s sandbox) run(ctx context.Context, live bool, args ...string) error {
 func (s sandbox) compose(ctx context.Context, args ...string) error {
 	return s.run(ctx, false, append([]string{"compose", "-p", s.id, "-f", "check.yaml"}, args...)...)
 }
-func (s sandbox) cleanup() error {
+func (s sandbox) cleanup() (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	defer console.Start(s.out, "Cleaning up verification").Close()
+	meter := console.Start(s.out, "Cleaning up verification")
+	defer func() { meter.Finish(err == nil) }()
 	_ = s.run(ctx, false, "rm", "-f", s.id+"-probe")
-	var err error
 	if e := s.compose(ctx, "down", "--volumes", "--remove-orphans", "--timeout", "3"); e != nil {
 		err = fmt.Errorf("cleanup failed: inspect Docker Compose project %s: %w", s.id, e)
 	}
@@ -141,8 +141,9 @@ func (s sandbox) probe(ctx context.Context, script string, args ...string) error
 	cmd = append(cmd, probeImage, "python", "-I", "-c", script)
 	return s.run(ctx, false, append(cmd, args...)...)
 }
-func (s sandbox) check(ctx context.Context, p dockerize.Plan, again bool) error {
-	defer console.Start(s.out, "Checking HTTP readiness").Close()
+func (s sandbox) check(ctx context.Context, p dockerize.Plan, again bool) (err error) {
+	meter := console.Start(s.out, "Checking HTTP readiness")
+	defer func() { meter.Finish(err == nil) }()
 	if e := s.probe(ctx, checkHTTP, strconv.Itoa(p.Port), p.Health); e != nil {
 		return fmt.Errorf("GET %s on app:%d failed. Check bind address, startup and path: %w", p.Health, p.Port, e)
 	}
@@ -231,7 +232,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 		for _, image := range missing {
 			meter := console.Start(d.out, "Pulling "+image)
 			_, e = acquire.Resolve(ctx, acquire.Docker, image, "", false, false)
-			meter.Close()
+			meter.Finish(e == nil)
 			if e != nil {
 				return fmt.Errorf("pull %s: %w", image, e)
 			}
@@ -256,7 +257,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 		if i == 1 {
 			meter := console.Start(d.out, "Stopping test services")
 			e = s.compose(ctx, "stop", "--timeout", "5")
-			meter.Close()
+			meter.Finish(e == nil)
 			if e != nil {
 				return e
 			}
@@ -267,7 +268,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 		}
 		meter := console.Start(d.out, []string{"Starting services", "Testing restart"}[i])
 		e = s.compose(ctx, up...)
-		meter.Close()
+		meter.Finish(e == nil)
 		if e != nil {
 			return fmt.Errorf("service startup failed; check health and synthetic environment compatibility: %w", e)
 		}

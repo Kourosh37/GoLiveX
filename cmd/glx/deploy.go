@@ -34,6 +34,7 @@ var deployScript string
 var operationsScript string
 
 type deployOptions struct {
+	account        *hubAccount
 	adoptionConfig string
 	adoption       string
 	beforeActivate func() error
@@ -55,6 +56,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
+	NeedsAccount                              bool
 	Instances                                 []hubRequest
 	Findings                                  []securityFinding
 	Observations                              []json.RawMessage
@@ -93,6 +95,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Account                                                       *hubAccount             `json:",omitempty"`
 	Hub                                                           *hubRequest             `json:",omitempty"`
 	ExternalNetworks                                              []string                `json:",omitempty"`
 	Adopt                                                         *adoptRequest           `json:",omitempty"`
@@ -192,6 +195,26 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	if e != nil {
 		return result, e
 	}
+	var sending *console.Progress
+	if body != nil {
+		name := "backup"
+		var size int64
+		if r.Snapshot != nil {
+			size = r.Snapshot.Size
+		} else if r.Ops != nil {
+			size = r.Ops.Size
+		} else if action == "bundle" {
+			name = "offline bundle"
+			for _, file := range r.Bundle {
+				size += file.Size
+			}
+		}
+		if size > 0 {
+			sending = console.Start(os.Stderr, "Sending "+name)
+			defer sending.Close()
+			body = io.TeeReader(body, &uploadProgress{meter: sending, name: name, total: size, start: time.Now()})
+		}
+	}
 	if body == nil {
 		body = strings.NewReader("")
 	}
@@ -259,6 +282,9 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 			}
 			continue
 		}
+		if sending != nil {
+			continue
+		}
 		if meter != nil {
 			meter.Set(response.Step, 0, 0)
 			continue
@@ -282,6 +308,8 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	if response.Error != "" {
 		return result, errors.New(response.Error)
 	}
+	sending.Finish(true)
+	meter.Finish(true)
 	return response.State, nil
 }
 
@@ -390,7 +418,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		j := &job{name: name, dir: targets[name], work: filepath.Join(temp, name), refs: map[string]string{}}
 		snap := console.Start(os.Stderr, "Collecting inputs · "+j.name)
 		hash, manifest, e := ci.DeploymentSnapshot(ctx, j.dir, j.work)
-		snap.Close()
+		snap.Finish(e == nil)
 		if e != nil {
 			return e
 		}
@@ -676,7 +704,7 @@ func deploy(ctx context.Context, file, project string, o deployOptions, dialog d
 		if j.action == "no-op" {
 			return nil
 		}
-		return j.apply(ctx, s, file, c)
+		return j.apply(ctx, s, file, c, o.account)
 	})
 	if o.jsonOut {
 		if e = deployJSON(jobs, results); e != nil {
@@ -894,7 +922,7 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 				build.Stderr = &buildProgress{meter: meter, out: io.Discard, done: map[string]bool{}}
 			}
 			e := build.Run()
-			meter.Close()
+			meter.Finish(e == nil && ctx.Err() == nil)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -918,7 +946,7 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 			}
 			pull := console.Start(os.Stderr, "Resolving image · "+name)
 			id, e := acquire.Resolve(ctx, acquire.Docker, ref, j.state.Platform, public, j.cachedOnly)
-			pull.Close()
+			pull.Finish(e == nil)
 			if e != nil && public && !j.req.Offline {
 				remote, err := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, j.state.Platform)}}, nil)
 				if err == nil && knownID(ref, j.state.Platform, remote.Images["image"]) {
@@ -977,7 +1005,7 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 		} else {
 			a, e = cachedArchive(ctx, id, dir, resume)
 		}
-		packing.Close()
+		packing.Finish(e == nil)
 		if e != nil {
 			return e
 		}
@@ -1023,13 +1051,13 @@ type uploadProgress struct {
 func (p *uploadProgress) Write(b []byte) (int, error) {
 	p.n += int64(len(b))
 	if p.meter != nil {
-		p.meter.Set(fmt.Sprintf("Sending · %s · %.1f MiB/s", p.name, float64(p.n)/(1<<20)/max(0.001, time.Since(p.start).Seconds())), p.n, p.total)
+		p.meter.Bytes(fmt.Sprintf("Sending · %s · %.1f MiB/s", p.name, float64(p.n)/(1<<20)/max(0.001, time.Since(p.start).Seconds())), transferSize(p.n)+" / "+transferSize(p.total), p.n, p.total)
 	} else if p.n == p.total {
-		fmt.Fprintf(os.Stderr, "%s · %d bytes sent\n", p.name, p.n)
+		fmt.Fprintf(os.Stderr, "%s · %s / %s sent\n", p.name, transferSize(p.n), transferSize(p.total))
 	}
 	return len(b), nil
 }
-func (j *job) apply(ctx context.Context, s connection, file string, c config) error {
+func (j *job) apply(ctx context.Context, s connection, file string, c config, account *hubAccount) error {
 	for _, a := range j.uploads {
 		if err := j.upload(ctx, s, a); err != nil {
 			return err
@@ -1043,6 +1071,9 @@ func (j *job) apply(ctx context.Context, s connection, file string, c config) er
 		if err := j.promotion.validate(ctx); err != nil {
 			return err
 		}
+	}
+	if account != nil && account.Instance == j.name {
+		req.Account = account
 	}
 	req.EnvPatch = j.patch
 	req.Manifest = j.manifest

@@ -91,7 +91,7 @@ func update(ctx context.Context) error {
 	meter := console.Start(os.Stderr, "Checking GitHub Releases")
 	var buf bytes.Buffer
 	fetchErr := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20, false)
-	meter.Close()
+	meter.Finish(fetchErr == nil)
 	if err := fetchErr; err != nil {
 		return err
 	}

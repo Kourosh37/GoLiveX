@@ -74,7 +74,7 @@ func generate(ctx context.Context, dir string, g generation, d dialogue) error {
 	}
 	scan := console.Start(d.out, "Inspecting project")
 	r, e := analyze.Scan(ctx, dir, false)
-	scan.Close()
+	scan.Finish(e == nil)
 	if e != nil {
 		return e
 	}
