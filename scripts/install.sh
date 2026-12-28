@@ -14,6 +14,12 @@ install_glx() (
   esac
   name=glx-$os-$arch
   base=https://github.com/Kourosh37/GoLiveX/releases/latest/download
+  if [ "${GLX_SOURCE:-}" = forgejo ]; then
+    metadata=$(curl -fsSL --proto '=https' --max-time 30 https://git.dev37.ir/api/v1/repos/kourosh/GoLiveX/releases/latest)
+    tag=$(printf '%s' "$metadata" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p')
+    [ -n "$tag" ] || { echo "No stable Forgejo release found" >&2; exit 1; }
+    base="https://git.dev37.ir/kourosh/GoLiveX/releases/download/$tag"
+  fi
   bin="$HOME/.local/bin"
   mkdir -p "$bin"
   tmp=$(mktemp -d "$bin/.glx.XXXXXXXX")

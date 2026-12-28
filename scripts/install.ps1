@@ -7,6 +7,12 @@
         default { throw "Unsupported architecture: $cpu" }
     }
     $base = 'https://github.com/Kourosh37/GoLiveX/releases/latest/download'
+    if ($env:GLX_SOURCE -eq 'forgejo') {
+        $release = Invoke-RestMethod -Uri 'https://git.dev37.ir/api/v1/repos/kourosh/GoLiveX/releases/latest'
+        $tag = $release.tag_name
+        if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'No stable Forgejo release found' }
+        $base = "https://git.dev37.ir/kourosh/GoLiveX/releases/download/$tag"
+    }
     $name = "glx-windows-$arch.exe"
     $bin = Join-Path $env:LOCALAPPDATA 'GoLiveX\bin'
     New-Item -ItemType Directory -Force -Path $bin | Out-Null

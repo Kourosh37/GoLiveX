@@ -56,13 +56,14 @@ If international connectivity is disrupted in Iran and GitHub is unreachable, us
 **Linux and macOS**
 
 ```sh
-curl -fsSL https://git.dev37.ir/kourosh/GoLiveX/releases/latest/download/install.sh | sh
+curl -fsSL https://git.dev37.ir/kourosh/GoLiveX/raw/branch/main/scripts/install.sh | GLX_SOURCE=forgejo sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-iex ([Net.WebClient]::new().DownloadString("https://git.dev37.ir/kourosh/GoLiveX/releases/latest/download/install.ps1"))
+$env:GLX_SOURCE = "forgejo"
+iex ([Net.WebClient]::new().DownloadString("https://git.dev37.ir/kourosh/GoLiveX/raw/branch/main/scripts/install.ps1"))
 ```
 
 ### Update GoLiveX
