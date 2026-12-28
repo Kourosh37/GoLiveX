@@ -262,4 +262,5 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 | v1.4.0 | [GoLiveX Hub](hub.md) and [mirror selection](mirrors.md) |
 | v1.5.0 | [Smaller Docker builds](dockerize.md#smaller-builds-and-transfers), [incremental transfers](releases.md#transfer) and live terminal progress |
 | v1.8.0 | Forgejo releases and automatic update source selection |
+| v1.9.1 | Preserve source file permissions when staging Docker builds under restrictive umasks |
 | v1.9.0 | [Hub resource checks and optional CPU and RAM override](hub.md#resource-checks) |

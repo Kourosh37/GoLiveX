@@ -161,11 +161,16 @@ func copyInput(src io.Reader, hash io.Writer, dest, rel string, mode os.FileMode
 	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(io.MultiWriter(out, hash), src)
+	// Docker hashes file modes. Restore the exact mode recorded in the manifest,
+	// independent of the invoking process's umask.
+	if err == nil {
+		err = out.Chmod(mode)
+	}
 	closeErr := out.Close()
 	if err != nil {
 		return err
