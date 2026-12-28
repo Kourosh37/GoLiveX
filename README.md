@@ -10,13 +10,16 @@
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#local-ci">Local CI</a> ·
-  <a href="#guides">Guides</a> ·
+  <a href="#golivex-hub">Hub</a> ·
+  <a href="#operations">Operations</a> ·
   <a href="docs/reference.md">CLI reference</a>
 </p>
 
-GoLiveX (`glx`) finds apps in your workspace, generates Docker files, and previews changes before you deploy. Your source stays on your machine. The server runs your containers without a GoLiveX agent.
+GoLiveX (`glx`) turns a local app into a Docker Compose deployment. Build images on your workstation, transfer missing image chunks over SSH, and check service health during rollout. No server agent or Git checkout required.
 
-![Scan a Go API and a static site, generate five files for the API, then scan again to confirm the API has no static blockers.](assets/quick-start.gif)
+![GoLiveX v1.8.0 dashboard switching between host capacity, service health, container metrics, releases, and actions.](assets/dashboard.gif)
+
+Run [`glx dashboard`](docs/dashboard.md) in a configured workspace. Press `1`–`7` to switch views, `j` / `k` to select a project, or `[` / `]` to change hosts. Use `--read-only` to hide actions.
 
 ## Install
 
@@ -56,24 +59,47 @@ Open a new terminal and run `glx version`. From v1.8.0, `glx update` tries Forge
 
 ## Quick start
 
-**1. Inspect your app.** From a workspace containing an app in `./api`, preview the files GoLiveX would generate. These commands work offline without Docker or a server.
+### 1. Find your app
+
+Start in a workspace with a service in `./api`. [Scan](docs/analyze.md) the source and preview the [Docker files](docs/dockerize.md) without running your code, starting Docker, or connecting to a server.
 
 ```sh
 glx scan --recursive
 glx dockerize ./api --dry-run
 ```
 
-**2. Prepare the deployment.** For a new app, run the generator and review its changes. If you already have [production Compose and deployment files](docs/deployment.md), skip the generator.
+Run `glx dockerize ./api` to review and write the files. Skip generation if you already have [production Compose and deployment files](docs/deployment.md).
+
+![GoLiveX detects a Go API and a static site, writes five files for the API after approval, then scans both again.](assets/quick-start.gif)
+
+### 2. Connect a server
+
+Run `glx init` from the workspace. Enter your [SSH details](docs/ssh-init.md), name the service `api`, and set its local directory to `./api`. Choose Caddy for HTTPS or None for a private deployment.
+
+<details>
+<summary>Watch the interactive setup wizard</summary>
+
+![The glx init wizard configures an SSH key, Caddy, a public domain, and the local and remote paths.](assets/init.gif)
+
+</details>
+
+For a public API, point your domain at the host. Replace the example hostname, Compose service name, and internal port with yours. The route takes effect on the next deployment.
 
 ```sh
-glx dockerize ./api
-glx init
+glx domain add api api.example.com --service app --port 8080
 glx check api
 ```
 
-In `glx init`, name the project `api`, select `./api`, and enter your [SSH details](docs/ssh-init.md). Resolve any blockers and [configure runtime secrets](docs/environment.md) before deploying.
+<details>
+<summary>Watch a route change and the readiness checks</summary>
 
-**3. Preview and deploy.** Use a local Docker engine with Compose and Buildx, and an [Ubuntu host](docs/reference.md#prepare-a-server) you administer. For a public URL, point your domain at the server and [add a route](docs/deployment.md) first.
+![Add a route to the local workspace and inspect checks for storage, permissions, environment, migrations, and routing.](assets/routes.gif)
+
+</details>
+
+### 3. Preview and deploy
+
+Use a local Docker engine with Compose and Buildx and an [Ubuntu host](docs/reference.md#prepare-a-server) you administer. Review the setup plan, resolve blockers, and [configure secrets](docs/environment.md) before deploying.
 
 ```sh
 glx setup --dry-run
@@ -82,29 +108,46 @@ glx deploy api --dry-run
 glx deploy api
 ```
 
-![A deployment preview showing the target host, persistent data, resource estimates, and Caddy HTTPS route.](assets/deploy.gif)
+Here’s a preview for an existing app with PostgreSQL, Redis, persistent uploads, and a [manual TLS certificate](docs/offline-https.md).
 
-Run `glx dashboard` to check service health and inspect logs.
+![The deploy dry run checks TLS and previews the target, resource estimates, volumes, Caddy route, and rollout strategy.](assets/deploy.gif)
 
 ## Local CI
 
-Run tests and builds in Docker before pushing. In a trusted project, run `glx ci init` once and review the generated pipeline before executing it. See [GoLiveX’s own pipeline](glx-ci.yaml) for an example.
+Run tests and builds in Docker before pushing. In a trusted project, run `glx ci init` once and review the generated pipeline. The [GoLiveX pipeline](glx-ci.yaml) shows how to combine parallel checks, tests, and a release build.
 
 ```sh
 glx ci --dry-run
 glx ci
 ```
 
-![Preview a two-stage pipeline, then run unit tests and build the API locally.](assets/local-ci.gif)
+![A local pipeline previews its stages, runs unit tests, and builds the API with a live progress bar.](assets/local-ci.gif)
 
-## Guides
+See [Local CI](docs/local-ci.md) for caching, retries, and offline runs.
 
-| Task | Documentation |
+## GoLiveX Hub
+
+Use `glx app browse` to search the catalog, inspect cached images, and choose an app or pack. Install Forgejo, File Browser, Jitsi Meet, or Rocket.Chat alongside your own services.
+
+![Browse the Hub and inspect the cached Forgejo and Actions runner images before installation.](assets/hub.gif)
+
+```sh
+glx app info forgejo
+glx app install forgejo --domain git.example.com
+glx app installed
+```
+
+The optional [Forgejo Actions runner](docs/hub.md#optional-forgejo-actions-runner) serves every repository on the instance and controls the host Docker daemon. Enable it only for trusted workflows.
+
+## Operations
+
+| Task | Where to start |
 | --- | --- |
-| Prepare an app | [Analysis](docs/analyze.md) · [Docker generation](docs/dockerize.md) · [Local CI](docs/local-ci.md) |
-| Deploy and operate | [Workspaces](docs/workspaces.md) · [Multiple servers](docs/fleet.md) · [Dashboard](docs/dashboard.md) · [Rollback](docs/releases.md) |
-| Work with limited connectivity | [Registry mirrors](docs/mirrors.md) · [Offline deployment and TLS](docs/offline-https.md) |
-| Protect your data | [Backups](docs/project-backups.md) · [Server recovery](docs/server-recovery.md) · [Security](docs/security.md) |
-| Install self-hosted apps | [Forgejo, Jitsi Meet, File Browser, and Rocket.Chat](docs/hub.md) |
+| Investigate a slow service | [Stream logs](docs/services.md) with `glx logs api -f` and watch container usage with `glx monitor api -f`. |
+| Review a release | Run `glx releases api`, then [preview a rollback](docs/releases.md) with `glx rollback api --dry-run`. Rollback does not restore persistent data. |
+| Move from staging to production | [Promote the tested images](docs/fleet.md) with destination settings. Preview with `glx promote api staging production --dry-run`. |
+| Recover a deployment | Create [encrypted project backups](docs/project-backups.md) or an [offline recovery archive](docs/server-recovery.md) for an entire host. |
+| Deploy with limited connectivity | Compare [registry mirrors](docs/mirrors.md) with `glx mirrors` and [prepare offline packages](docs/offline-https.md). |
+| Manage an existing deployment | [Adopt a Compose project](docs/adoption.md), [connect related services](docs/workspaces.md), and [configure alerts](docs/monitoring.md). |
 
-[AGPL-3.0-only](LICENSE) · [Report an issue](https://github.com/Kourosh37/GoLiveX/issues) · [Publish a release](docs/reference.md#publishing-a-release)
+[CLI reference](docs/reference.md) · [Security](docs/security.md) · [Publishing](docs/reference.md#publishing-a-release) · [AGPL-3.0-only](LICENSE)
