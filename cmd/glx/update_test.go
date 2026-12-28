@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 )
 
@@ -83,6 +85,46 @@ func TestUpdateSource(t *testing.T) {
 		err := updateFrom(t.Context(), server.Client(), "", tc.source, releaseSource{"a", server.URL + tc.first, ""}, releaseSource{"b", server.URL + "/b", ""})
 		if hits != tc.want || (err != nil) != tc.fail {
 			t.Errorf("%+v: %s %v", tc, hits, err)
+		}
+	}
+}
+
+func TestAutoUpdateIntegrity(t *testing.T) {
+	old := version
+	defer func() { version = old }()
+	version = "v1.7.0"
+	name := "glx-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	for _, broken := range []bool{false, true} {
+		var fallback atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest":
+				fmt.Fprint(w, `{"tag_name":"v1.8.0"}`)
+			case "/v1.8.0/SHA256SUMS":
+				fmt.Fprintf(w, "%x  %s\n", sha256.Sum256([]byte("new")), name)
+			case "/v1.8.0/" + name:
+				if broken {
+					fmt.Fprint(w, "bad")
+				} else {
+					fmt.Fprint(w, "new")
+				}
+			default:
+				fallback.Store(true)
+				http.NotFound(w, r)
+			}
+		}))
+		path := filepath.Join(t.TempDir(), "glx")
+		if err := os.WriteFile(path, []byte("old"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		err := updateFrom(t.Context(), server.Client(), path, "auto", releaseSource{"first", server.URL + "/latest", server.URL + "/"}, releaseSource{"second", server.URL + "/fallback", ""})
+		server.Close()
+		got, readErr := os.ReadFile(path)
+		if readErr != nil || fallback.Load() || broken && (err != errChecksum || string(got) != "old") || !broken && (err != nil || string(got) != "new") {
+			t.Fatalf("broken=%v got %s error %v read %v", broken, got, err, readErr)
 		}
 	}
 }

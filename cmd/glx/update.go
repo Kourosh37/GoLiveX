@@ -97,6 +97,7 @@ func update(ctx context.Context, source string) error {
 	}}
 	return updateFrom(ctx, client, path, source, forgejoSource, githubSource)
 }
+
 func updateFrom(ctx context.Context, client *http.Client, path, source string, first, second releaseSource) error {
 	switch source {
 	case "forgejo":
@@ -118,6 +119,7 @@ func updateFrom(ctx context.Context, client *http.Client, path, source string, f
 		return fmt.Errorf("unknown source %q: choose auto, forgejo or github", source)
 	}
 }
+
 func tryRelease(ctx context.Context, client *http.Client, path string, src releaseSource) error {
 	meter := console.Start(os.Stderr, "Checking "+src.name+" Releases")
 	var buf bytes.Buffer
