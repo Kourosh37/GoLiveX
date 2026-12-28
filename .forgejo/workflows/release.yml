@@ -1,0 +1,40 @@
+name: GoLiveX CI and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+jobs:
+  verify:
+    runs-on: docker
+    container:
+      image: golang:1.26-bookworm
+    permissions:
+      contents: write
+    env:
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 700MiB
+      GLX_FORGE: http://web:3000
+    steps:
+      - name: Check out the exact revision on the GLX runner network
+        run: |
+          git init -q
+          git remote add origin "$GLX_FORGE/$GITHUB_REPOSITORY.git"
+          git fetch --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+      - name: Test and vet
+        run: |
+          go test ./...
+          go vet ./...
+          python3 -B -m unittest discover -s cmd/glx/remote
+      - name: Build and verify six targets
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          scripts/build.sh "${GITHUB_REF#refs/tags/}"
+          scripts/check-release.sh "${GITHUB_REF#refs/tags/}"
+      - name: Publish verified release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/forgejo-release.py

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="#project-status"><img alt="Status: v1.5.0" src="assets/badge-status.svg"></a>
+  <a href="#project-status"><img alt="Status: v1.8.0" src="assets/badge-status.svg"></a>
   <a href="#commands"><img alt="CLI: glx" src="assets/badge-cli.svg"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0-only" src="assets/badge-license.svg"></a>
 </p>
@@ -23,7 +23,7 @@
 
 [GoLiveX Hub](docs/hub.md) installs Forgejo with an [optional Actions runner](docs/hub.md#optional-forgejo-actions-runner), Jitsi Meet, Rocket.Chat and File Browser alongside existing projects. Run `glx app list` to browse the embedded catalog or `glx mirrors` to check [package repositories and registries](docs/mirrors.md).
 
-**GoLiveX v1.5.0** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). See [PostgreSQL datasets and resets](docs/databases.md#managed-postgresql-datasets-and-resets) and the [v1.2 upgrade guide](docs/v1.2.md) for compatibility and verification scope.
+**GoLiveX v1.8.0** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). See [PostgreSQL datasets and resets](docs/databases.md#managed-postgresql-datasets-and-resets) and the [v1.2 upgrade guide](docs/v1.2.md) for compatibility and verification scope.
 
 - Start with [SSH enrollment](docs/ssh-init.md), [workspaces](docs/workspaces.md), [server profiles](docs/fleet.md) and [offline HTTPS](docs/offline-https.md).
 - Operate services from the [terminal dashboard](docs/dashboard.md). Inspect [logs and services](docs/services.md), [alerts](docs/monitoring.md) and [security policies](docs/security.md).
@@ -31,7 +31,7 @@
 
 ## Install
 
-Choose your terminal. These commands require a published [GitHub Release](https://github.com/Kourosh37/GoLiveX/releases/latest). The installers detect AMD64 or ARM64, verify the binary against the release's SHA-256 manifest and add its directory to your user PATH.
+Choose a release source and your terminal. The installers detect AMD64 or ARM64, verify the binary against the release's SHA-256 manifest and add its directory to your user PATH.
 
 **Linux and macOS**
 
@@ -48,6 +48,33 @@ iex ([Net.WebClient]::new().DownloadString("https://github.com/Kourosh37/GoLiveX
 ```
 
 The executable lives at `%LOCALAPPDATA%\GoLiveX\bin\glx.exe`.
+
+### Install from Forgejo in Iran
+
+If international connectivity is disrupted in Iran and GitHub is unreachable, use [GoLiveX on Forgejo](https://git.dev37.ir/kourosh/GoLiveX/releases). You still need access to `git.dev37.ir`. The Forgejo installers download both the binary and its checksum from the same Forgejo release. No GitHub connection is required.
+
+**Linux and macOS**
+
+```sh
+curl -fsSL https://git.dev37.ir/kourosh/GoLiveX/releases/latest/download/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+iex ([Net.WebClient]::new().DownloadString("https://git.dev37.ir/kourosh/GoLiveX/releases/latest/download/install.ps1"))
+```
+
+### Update GoLiveX
+
+```sh
+glx update                   # Same as --source auto
+glx update --source auto     # Try Forgejo first, then GitHub if unavailable
+glx update --source forgejo  # Only contact Forgejo
+glx update --source github   # Only contact GitHub
+```
+
+Auto accepts the first available stable release feed, even when it reports no upgrade. It never downgrades or retries a failed checksum against another source. If you have a version older than v1.8.0, run the Forgejo installer once to get source selection.
 
 ## Commands
 
@@ -93,11 +120,11 @@ glx config edit          # Validate an edited copy before replacing the original
 glx doctor               # Check local prerequisites and service directories
 glx doctor --remote      # Inspect the configured Linux server over SSH
 glx version              # Show the local version, OS and architecture
-glx update               # Check GitHub and install a newer stable release
+glx update               # Check Forgejo first, then GitHub if unavailable
 glx uninstall            # Confirm removal of the user installation
 ```
 
-**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks GitHub Releases. CI, verification and deployment may download images and dependencies. System installation has its own approval prompt. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
+**Offline by default.** No telemetry, background requests or update reminders. Only an explicit update checks release sources. CI, verification and deployment may download images and dependencies. System installation has its own approval prompt. Use `glx ci --offline` to require local resources. Checksums rely on the same trusted release as the binaries.
 
 Installers and updates show download progress in interactive terminals. For unattended removal use `glx uninstall --yes`. Project files stay intact. Linux and macOS keep the shared `~/.local/bin` PATH entry. Windows schedules removal of the executable and its dedicated user PATH entry on exit. Reopen your terminal afterward.
 
@@ -233,11 +260,18 @@ Run the release tests and review the [deployment checks](docs/deployment-handoff
 
 ```sh
 git push origin main
-git tag -a v1.5.0 -m "GoLiveX v1.5.0"
-git push origin refs/tags/v1.5.0
+git tag -a v1.8.1 -m "GoLiveX v1.8.1"
+git push origin refs/tags/v1.8.1
 ```
 
-The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. Ordinary branch pushes skip this workflow.
+The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. For Forgejo, push main and the new tag to the Forgejo remote instead. Replace the example version with the next unused version.
+
+```sh
+git push forgejo main
+git push forgejo refs/tags/v1.8.1
+```
+
+Forgejo runs tests on main and publishes only stable version tags. Its workflow uses the GLX runner’s `docker` label, the internal Forgejo service at `http://web:3000`, and the built-in job token. A draft becomes public after all nine assets upload.
 
 ## How it works
 

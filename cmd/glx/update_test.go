@@ -58,3 +58,31 @@ func TestInstall(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateSource(t *testing.T) {
+	old := version
+	defer func() { version = old }()
+	version = "v1.8.0"
+	var hits string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits += r.URL.Path
+		if r.URL.Path == "/down" {
+			http.Error(w, "offline", 503)
+			return
+		}
+		fmt.Fprint(w, `{"tag_name":"v1.8.0"}`)
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		source, first, want string
+		fail                bool
+	}{
+		{"auto", "/a", "/a", false}, {"auto", "/down", "/down/b", false}, {"forgejo", "/down", "/down", true}, {"github", "/a", "/b", false}, {"invalid", "/a", "", true},
+	} {
+		hits = ""
+		err := updateFrom(t.Context(), server.Client(), "", tc.source, releaseSource{"a", server.URL + tc.first, ""}, releaseSource{"b", server.URL + "/b", ""})
+		if hits != tc.want || (err != nil) != tc.fail {
+			t.Errorf("%+v: %s %v", tc, hits, err)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,7 +50,7 @@ func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub returned %s for %s", resp.Status, url)
+		return fmt.Errorf("server returned %s for %s", resp.Status, url)
 	}
 	if resp.ContentLength > limit {
 		return fmt.Errorf("download exceeds size limit")
@@ -70,7 +71,13 @@ func fetch(ctx context.Context, client *http.Client, url string, dst io.Writer, 
 	return nil
 }
 
-func update(ctx context.Context) error {
+type releaseSource struct{ name, api, downloads string }
+
+var forgejoSource = releaseSource{"Forgejo", "https://git.dev37.ir/api/v1/repos/kourosh/GoLiveX/releases/latest", "https://git.dev37.ir/kourosh/GoLiveX/releases/download/"}
+var githubSource = releaseSource{"GitHub", "https://api.github.com/repos/" + repo + "/releases/latest", "https://github.com/" + repo + "/releases/download/"}
+var errChecksum = errors.New("SHA-256 verification failed")
+
+func update(ctx context.Context, source string) error {
 	if version == "dev" {
 		return fmt.Errorf("install a release build first")
 	}
@@ -88,9 +95,35 @@ func update(ctx context.Context) error {
 		}
 		return nil
 	}}
-	meter := console.Start(os.Stderr, "Checking GitHub Releases")
+	return updateFrom(ctx, client, path, source, forgejoSource, githubSource)
+}
+func updateFrom(ctx context.Context, client *http.Client, path, source string, first, second releaseSource) error {
+	switch source {
+	case "forgejo":
+		return tryRelease(ctx, client, path, first)
+	case "github":
+		return tryRelease(ctx, client, path, second)
+	case "auto":
+		err := tryRelease(ctx, client, path, first)
+		if err == nil || errors.Is(err, errChecksum) || ctx.Err() != nil {
+			return err
+		}
+		var local *os.PathError
+		if errors.As(err, &local) {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "Forgejo unavailable (%v), trying GitHub…\n", err)
+		return tryRelease(ctx, client, path, second)
+	default:
+		return fmt.Errorf("unknown source %q: choose auto, forgejo or github", source)
+	}
+}
+func tryRelease(ctx context.Context, client *http.Client, path string, src releaseSource) error {
+	meter := console.Start(os.Stderr, "Checking "+src.name+" Releases")
 	var buf bytes.Buffer
-	fetchErr := fetch(ctx, client, "https://api.github.com/repos/"+repo+"/releases/latest", &buf, 2<<20, false)
+	metadata, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	fetchErr := fetch(metadata, client, src.api, &buf, 2<<20, false)
 	meter.Finish(fetchErr == nil)
 	if err := fetchErr; err != nil {
 		return err
@@ -114,7 +147,7 @@ func update(ctx context.Context) error {
 		name += ".exe"
 	}
 	fmt.Printf("Downloading %s → %s…\n", version, release.Tag)
-	base := "https://github.com/" + repo + "/releases/download/" + release.Tag + "/"
+	base := src.downloads + release.Tag + "/"
 	if err := install(ctx, client, base, name, path); err != nil {
 		return err
 	}
@@ -143,7 +176,7 @@ func install(ctx context.Context, client *http.Client, base, name, path string) 
 	}
 	line := fmt.Sprintf("%x  %s", hash.Sum(nil), name)
 	if !strings.Contains("\n"+manifest.String()+"\n", "\n"+line+"\n") {
-		return fmt.Errorf("SHA-256 verification failed")
+		return errChecksum
 	}
 	fmt.Println("✓ SHA-256 verified · Installing…")
 	info, err := os.Stat(path)

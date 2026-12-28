@@ -66,7 +66,11 @@ func root(ctx context.Context) *cobra.Command {
 		command("version", "Show the installed version offline", "version", func() error {
 			fmt.Printf("GoLiveX %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 			return nil
-		}), command("update", "Download a newer stable GitHub release", "update", func() error { return update(ctx) }))
+		}))
+	var source string
+	u := command("update", "Install a newer stable release from Forgejo or GitHub", "update --source auto", func() error { return update(ctx, source) })
+	u.Flags().StringVar(&source, "source", "auto", "Release source: auto (Forgejo first), forgejo, or github")
+	r.AddCommand(u)
 	r.AddCommand(dashboardCommand(ctx, &file), observeCommand(ctx, &file), securityCommand(ctx, &file))
 	r.AddCommand(mirrorsCommand(ctx))
 	addHub(r, ctx, &file)
