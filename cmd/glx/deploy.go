@@ -56,7 +56,7 @@ type deployOptions struct {
 	dry, force, offline, local, require bool
 }
 type remoteState struct {
-	NeedsAccount                              bool
+	NeedsAccount, Runner, HubReserved         bool
 	Instances                                 []hubRequest
 	Findings                                  []securityFinding
 	Observations                              []json.RawMessage
@@ -95,6 +95,7 @@ type artifact struct {
 	Size, Bytes int64
 }
 type rollout struct {
+	Recovery                                                      *recoverySpec           `json:",omitempty"`
 	Account                                                       *hubAccount             `json:",omitempty"`
 	Hub                                                           *hubRequest             `json:",omitempty"`
 	ExternalNetworks                                              []string                `json:",omitempty"`
@@ -178,6 +179,9 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		} else {
 			script += operationsScript + "\n" + snapshotScript
 		}
+		if r.Recovery != nil {
+			script += "\n" + recoveryScript
+		}
 		script += "\nserve()\n"
 	}
 	bootstrap := fmt.Sprintf("import sys;helper=sys.stdin.buffer.read(%d);exec(helper)", len(script))
@@ -199,7 +203,9 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	if body != nil {
 		name := "backup"
 		var size int64
-		if r.Snapshot != nil {
+		if r.Recovery != nil {
+			size = r.Recovery.Size
+		} else if r.Snapshot != nil {
 			size = r.Snapshot.Size
 		} else if r.Ops != nil {
 			size = r.Ops.Size
@@ -219,7 +225,7 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		body = strings.NewReader("")
 	}
 	timeout := 30 * time.Minute
-	if r.Adopt != nil || r.Snapshot != nil || r.Ops != nil && r.Ops.Follow {
+	if r.Recovery != nil || r.Adopt != nil || r.Snapshot != nil || r.Ops != nil && r.Ops.Follow {
 		timeout = 24 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -240,6 +246,7 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	}
 	var response struct {
 		Error, Step, Line string
+		TransferTotal     int64
 		Data              []byte
 		State             remoteState
 	}
@@ -259,6 +266,8 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 		meter = console.Start(os.Stderr, "Server · "+label)
 		defer meter.Close()
 	}
+	var remoteLayers layerProgress
+	var receiving *downloadMeter
 	decoder := json.NewDecoder(stdout)
 	start := time.Now()
 	for {
@@ -272,6 +281,11 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 				cmd.Wait()
 				return result, errors.New("unexpected stream")
 			}
+			binary := response.Data != nil
+			if binary && receiving == nil {
+				receiving = &downloadMeter{meter: console.Start(os.Stderr, "Downloading"), total: response.TransferTotal}
+				defer receiving.meter.Close()
+			}
 			if response.Line != "" {
 				response.Data = []byte(response.Line)
 			}
@@ -280,9 +294,20 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 				cmd.Wait()
 				return result, err
 			}
+			if binary {
+				receiving.Write(response.Data)
+			}
 			continue
 		}
-		if sending != nil {
+		if action == "hub-image" {
+			if response.Step == "Downloading image" {
+				remoteLayers = layerProgress{}
+			} else if remoteLayers != nil {
+				remoteLayers.display(meter, response.Step)
+				continue
+			}
+		}
+		if sending != nil || receiving != nil {
 			continue
 		}
 		if meter != nil {
@@ -307,6 +332,9 @@ func (s connection) call(ctx context.Context, action string, r rollout, body io.
 	}
 	if response.Error != "" {
 		return result, errors.New(response.Error)
+	}
+	if receiving != nil {
+		receiving.finish(true)
 	}
 	sending.Finish(true)
 	meter.Finish(true)
@@ -790,6 +818,14 @@ func (j *job) plan(ctx context.Context, o deployOptions) error {
 	if st.Platform != "linux/amd64" && st.Platform != "linux/arm64" {
 		return errors.New("unsupported host platform")
 	}
+	if st.Runner {
+		for _, service := range []string{"runner", "web"} {
+			pin := catalog["forgejo"].Images[service].Image
+			if j.stack.Services[service].Image != pin || (j.promotion != nil && !knownID(pin, st.Platform, j.promotion.state.Images[service])) {
+				return errors.New("Forgejo runner requires the pinned Hub services")
+			}
+		}
+	}
 	j.req.Expected = st.Revision
 	same := st.Active == j.req.Source && st.Healthy && len(j.patch) == 0 && st.Layout == j.req.Layout
 	if j.promotion != nil {
@@ -903,6 +939,9 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 				j.req.Images[name] = prior
 				continue
 			}
+			if err := prepareBaseImages(ctx, filepath.Join(j.work, b.Context, b.Dockerfile), j.state.Platform); err != nil {
+				return err
+			}
 			args := []string{"buildx", "build", "--builder", "default", "--load", "--platform", j.state.Platform, "-t", ref, "-f", filepath.Join(j.work, b.Context, b.Dockerfile)}
 			if os.Getenv("GLX_PUBLIC_PACKAGES") == "1" {
 				args = append(args, "--build-arg", "GLX_PUBLIC_PACKAGES=1")
@@ -944,9 +983,7 @@ func (j *job) prepare(ctx context.Context, s connection, resume bool) error {
 					continue
 				}
 			}
-			pull := console.Start(os.Stderr, "Resolving image · "+name)
-			id, e := acquire.Resolve(ctx, acquire.Docker, ref, j.state.Platform, public, j.cachedOnly)
-			pull.Finish(e == nil)
+			id, e := resolveImage(ctx, os.Stderr, "Resolving image · "+name, ref, j.state.Platform, public, j.cachedOnly)
 			if e != nil && public && !j.req.Offline {
 				remote, err := s.call(ctx, "hub-image", rollout{Hub: &hubRequest{Sources: sources, Child: acquire.PlatformDigest(ref, j.state.Platform)}}, nil)
 				if err == nil && knownID(ref, j.state.Platform, remote.Images["image"]) {

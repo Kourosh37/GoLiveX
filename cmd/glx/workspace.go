@@ -250,7 +250,7 @@ func addWorkspaceCommands(root *cobra.Command, ctx context.Context, file *string
 	projects := command("project", "Manage workspace membership and dependencies", "project list", nil)
 	domains := command("domain", "Manage desired Caddy routes in the workspace", "domain list", nil)
 	root.AddCommand(scanCommand(ctx), projects, domains)
-	projects.AddCommand(accessCommand(ctx, file, "grant"), accessCommand(ctx, file, "revoke"))
+	projects.AddCommand(uninstallProjects(ctx, file), accessCommand(ctx, file, "grant"), accessCommand(ctx, file, "revoke"))
 	for _, def := range []struct {
 		parent    *cobra.Command
 		use, help string

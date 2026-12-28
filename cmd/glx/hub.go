@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
-	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 	"go.yaml.in/yaml/v3"
 )
@@ -36,6 +35,7 @@ type hubApp struct {
 	Services                                   map[string]runtimeService
 }
 type hubRequest struct {
+	Runner                              bool   `json:",omitempty"`
 	Child                               string `json:",omitempty"`
 	Username, Email                     string
 	Revision                            string
@@ -76,8 +76,12 @@ func readCatalog() map[string]hubApp {
 			panic(entry.Name())
 		}
 		for key, s := range a.Services {
-			i := a.Images[key]
-			if i.Image != s.Image || !strings.HasSuffix(i.Image, "@"+i.Digest) || !imageRef.MatchString(i.Image) || strings.HasSuffix(i.Ref, ":latest") {
+			if a.Images[key].Image != s.Image {
+				panic(key)
+			}
+		}
+		for _, i := range a.Images {
+			if !strings.HasSuffix(i.Image, "@"+i.Digest) || !imageRef.MatchString(i.Image) || strings.HasSuffix(i.Ref, ":latest") {
 				panic(i.Image)
 			}
 			for _, id := range []string{i.Amd64, i.Arm64, i.Digest} {
@@ -117,8 +121,17 @@ func hubProject(a hubApp, h hubRequest, dir string) error {
 		url = "http://localhost:@WEB@"
 	}
 	stack := production{Services: maps.Clone(a.Services)}
+	if h.Runner {
+		if a.Name != "forgejo" {
+			return errors.New("runner requires Forgejo")
+		}
+		stack.Services["runner"] = runtimeService{Image: a.Images["runner"].Image, Restart: "unless-stopped"}
+	}
 	for k, s := range stack.Services {
 		s.Environment = maps.Clone(s.Environment)
+		if h.Runner && k == "web" {
+			s.Environment["FORGEJO__actions__ENABLED"] = "true"
+		}
 		for key, v := range s.Environment {
 			s.Environment[key] = strings.NewReplacer("@IP@", h.IP, "@HOST@", host, "@URL@", url).Replace(v)
 		}
@@ -150,20 +163,49 @@ func hubProject(a hubApp, h hubRequest, dir string) error {
 	return e
 }
 
+func hubVariant(a hubApp, h hubRequest) hubApp {
+	if h.Runner {
+		a.Memory += 1024
+		a.Disk += 4096
+	} else if h.App == "forgejo" {
+		a.Images = maps.Clone(a.Images)
+		delete(a.Images, "runner")
+	}
+	return a
+}
+
+func hubDirectory(file string, c config, a hubApp, h hubRequest) string {
+	base := filepath.Join(filepath.Dir(file), ".golivex", "hub", fingerprint([]string{filepath.Base(file), c.Server.Host})[:16], h.Name)
+	return filepath.Join(base, fingerprint([]any{a, h.Domain, h.IP})[:20])
+}
+
 func registerHub(ctx context.Context, file string, c config, h hubRequest, update bool) error {
 	a, ok := catalog[h.App]
 	if !ok || !instanceName.MatchString(h.Name) {
 		return errors.New("invalid instance")
 	}
+	a = hubVariant(a, h)
 	root := "/opt/glx-" + h.Name
-	base := filepath.Join(filepath.Dir(file), ".golivex", "hub", fingerprint([]string{filepath.Base(file), c.Server.Host})[:16], h.Name)
-	dir := filepath.Join(base, fingerprint([]any{a, h.Domain, h.IP})[:20])
+	dir := hubDirectory(file, c, a, h)
+	base := filepath.Dir(dir)
 	rel, e := filepath.Rel(filepath.Dir(file), dir)
 	if e != nil {
 		return e
 	}
 	p := project{Remote: root, Path: rel, Memory: a.Memory, CPU: float64(a.CPU), Disk: a.Disk, Domain: h.Domain}
 	if prev, exists := c.Projects[h.Name]; exists {
+		// A server address change or cloned profile can still refer to the
+		// original generated directory. Keep using its immutable revisions.
+		oldBase := filepath.Dir(filepath.Clean(prev.Path))
+		oldGroup := filepath.Dir(oldBase)
+		if prev.Remote == root && filepath.Base(oldBase) == h.Name && filepath.Base(filepath.Dir(oldGroup)) == "hub" &&
+			filepath.Base(filepath.Dir(filepath.Dir(oldGroup))) == ".golivex" && regexp.MustCompile("^[a-f0-9]{16}$").MatchString(filepath.Base(oldGroup)) &&
+			regexp.MustCompile("^[a-f0-9]{20}$").MatchString(filepath.Base(prev.Path)) {
+			base = filepath.Join(filepath.Dir(file), oldBase)
+			dir = filepath.Join(base, filepath.Base(dir))
+			rel = filepath.Join(oldBase, filepath.Base(dir))
+			p.Path = rel
+		}
 		if fingerprint(prev) == fingerprint(p) {
 			tmp, e := os.MkdirTemp("", "hub-")
 			if e != nil {
@@ -248,6 +290,16 @@ func sameHubFiles(dir, tmp string) error {
 }
 
 func hubPorts(j *job) {
+	// Only an opted-in, server-owned Forgejo instance can get this fixed service.
+	// Never forward project-supplied command, environment or mounts to the socket.
+	if j.state.Runner {
+		pin := catalog["forgejo"].Images["runner"].Image
+		if j.stack.Services["runner"].Image == pin {
+			j.stack.Services["runner"] = runtimeService{Image: pin, User: "0:0", Restart: "unless-stopped",
+				Volumes: []string{"/var/run/docker.sock:/var/run/docker.sock", "./.glx-runner:/etc/glx:ro"},
+				Command: []string{"sh", "-ec", "until test -s /etc/glx/config.json; do sleep 1; done; exec forgejo-runner daemon --config /etc/glx/config.json"}}
+		}
+	}
 	for name, s := range j.stack.Services {
 		if !publicImage(s.Image) {
 			continue
@@ -280,6 +332,9 @@ func hubList(ctx context.Context, s connection) ([]hubRequest, error) {
 }
 func showInstance(cmd *cobra.Command, h hubRequest) {
 	fmt.Fprintln(cmd.OutOrStdout(), h.Name, h.App, h.Status, h.Root)
+	if h.Runner {
+		fmt.Fprintln(cmd.OutOrStdout(), "Forgejo Actions · runner enabled · ubuntu-latest, docker, self-hosted, linux")
+	}
 	if h.Domain != "" {
 		fmt.Fprintln(cmd.OutOrStdout(), "https://"+h.Domain)
 	}
@@ -324,6 +379,14 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if e != nil {
 		return e
 	}
+	h.Runner = st.Runner
+	if h.App == "forgejo" && st.NeedsAccount && !st.HubReserved && !update {
+		err := prompts(cmd).approve(ctx, "Install Forgejo Actions runner for all repositories? Runner has host Docker access. Only use with trusted workflows.")
+		if err != nil && !errors.Is(err, errDeclined) {
+			return err
+		}
+		h.Runner = err == nil
+	}
 	var account *hubAccount
 	if st.NeedsAccount {
 		if update {
@@ -342,6 +405,7 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if e = registerHub(ctx, file, c, h, update); e != nil {
 		return e
 	}
+	a = hubVariant(a, h)
 	h.Memory, h.Disk, h.CPU, h.Owners = a.Memory, a.Disk, a.CPU, a.Owners
 	if _, e = s.call(ctx, "hub-init", rollout{Hub: &h}, nil); e != nil {
 		return e
@@ -513,9 +577,7 @@ func addHub(parentRoot *cobra.Command, ctx context.Context, file *string) {
 					}
 					for _, i := range a.Images {
 						fmt.Fprintln(out, "Preparing", i.Ref)
-						meter := console.Start(out, "Preparing · "+i.Ref)
-						id, e := acquire.Resolve(ctx, acquire.Docker, i.Image, platform, true, false)
-						meter.Finish(e == nil)
+						id, e := resolveImage(ctx, out, "Preparing · "+i.Ref, i.Image, platform, true, false)
 						if e != nil {
 							return e
 						}
@@ -661,7 +723,8 @@ func removeHub(ctx context.Context, s connection, file string, c config, row hub
 		return remove()
 	}
 	if len(c.Projects) == 1 {
-		return errors.New("add another workspace project before removing the last one")
+		// A valid workspace needs one entry. Keep the final local registration.
+		return remove()
 	}
 	return rewriteConfig(ctx, file, func(path string) error {
 		current, e := load(path)

@@ -21,13 +21,13 @@
 
 ## Project status
 
-[GoLiveX Hub](docs/hub.md) installs Forgejo, Jitsi Meet, Rocket.Chat and File Browser alongside existing projects. Run `glx app list` to browse the embedded catalog or `glx mirrors` to check [package repositories and registries](docs/mirrors.md).
+[GoLiveX Hub](docs/hub.md) installs Forgejo with an [optional Actions runner](docs/hub.md#optional-forgejo-actions-runner), Jitsi Meet, Rocket.Chat and File Browser alongside existing projects. Run `glx app list` to browse the embedded catalog or `glx mirrors` to check [package repositories and registries](docs/mirrors.md).
 
 **GoLiveX v1.5.0** takes a local project from [analysis](docs/analyze.md) and [Docker generation](docs/dockerize.md) through [production readiness](docs/environment.md) and [deployment](docs/deployment.md). See [PostgreSQL datasets and resets](docs/databases.md#managed-postgresql-datasets-and-resets) and the [v1.2 upgrade guide](docs/v1.2.md) for compatibility and verification scope.
 
 - Start with [SSH enrollment](docs/ssh-init.md), [workspaces](docs/workspaces.md), [server profiles](docs/fleet.md) and [offline HTTPS](docs/offline-https.md).
 - Operate services from the [terminal dashboard](docs/dashboard.md). Inspect [logs and services](docs/services.md), [alerts](docs/monitoring.md) and [security policies](docs/security.md).
-- Review [local CI](docs/local-ci.md), [deployment recovery](docs/releases.md), [database operations](docs/databases.md), [project backup and migration](docs/project-backups.md) and [load tests](docs/reliability.md).
+- Review [local CI](docs/local-ci.md), [deployment recovery](docs/releases.md), [database operations](docs/databases.md), [project backup and migration](docs/project-backups.md), [offline server recovery](docs/server-recovery.md) and [load tests](docs/reliability.md).
 
 ## Install
 
@@ -78,6 +78,11 @@ glx db backup api --download --compress
 glx db backups api
 glx backup api --dry-run  # Review storage and planned downtime
 glx backup list api
+glx server backup --file host.glx --dry-run
+glx server verify --file host.glx
+glx server restore --file host.glx --host 192.0.2.20 --profile recovered --dry-run
+glx server set-ip 192.0.2.22 --dry-run
+glx project uninstall api --dry-run
 glx migrate api --to destination.yaml --dry-run
 glx service status api
 glx logs api --tail 100

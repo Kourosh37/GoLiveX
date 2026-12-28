@@ -162,12 +162,18 @@ def snapshot_copy_tree(src, dest):
     check(run.returncode == 0, "Could not stage files. Check permissions and disk space")
 
 
-def volume_paths(root, rows):
+def volume_paths(root, rows, runner=False):
     result = {}
     for service, row in rows.items():
         check(re.fullmatch("[A-Za-z0-9-]+", service), "Unexpected service name")
         for mount in row["Mounts"]:
+            if mount["Type"] == "tmpfs":
+                continue
             if mount["Type"] == "bind":
+                if runner and service == "runner" and (mount["Source"], mount["Destination"]) in (
+                    ("/var/run/docker.sock", "/var/run/docker.sock"), (str(root/".glx-runner"), "/etc/glx")
+                ):
+                    continue
                 check(
                     Path(mount["Source"]).resolve().is_relative_to(root / "data"),
                     "Unmanaged bind mount outside data/",
@@ -401,9 +407,9 @@ def snapshot_load_images(stage, target):
         docker("image", "tag", image, runtime_tag(image))
 
 
-def snapshot_switch_volumes(root, folder):
+def snapshot_switch_volumes(root, folder, runner=False):
     rows = inventory_services(compose_args(root, {}))
-    volumes = volume_paths(root, rows)
+    volumes = volume_paths(root, rows, runner)
     check(set(volumes) == {item.name for item in folder.iterdir()}, "Restored volume layout mismatch")
     for key, path in volumes.items():
         check((folder / key).is_dir() and not (folder / key).is_symlink(), "Unsafe volume folder")

@@ -890,6 +890,40 @@ def account_api(cid, port, path, method, data=None, auth=None, headers=None):
         conn.close()
 
 
+def setup_runner(root, file):
+    directory = root/".glx-runner"
+    trusted(directory, True)
+    config = directory/"config.json"
+    if not read(config):
+        # Reuse the same registration identity after interrupted provisioning.
+        key = directory/"secret"
+        token = read(key) or secrets.token_hex(20)
+        write(key, token)
+        web = compose(root, file, "ps", "-q", "web")
+        uuid = account_input(["exec", "-i", "--user", "git", web, "forgejo", "forgejo-cli",
+                              "actions", "register", "--name", "glx-"+root.name.removeprefix("glx-"),
+                              "--secret-file", "/dev/stdin"], token).strip()
+        check(re.fullmatch(r"[a-f0-9-]{36}", uuid), "Forgejo runner registration failed")
+        conn = dict(url="http://web:3000/", uuid=uuid, token=token)
+        labels = [label+":docker://node:22-bookworm" for label in ("ubuntu-latest", "docker", "self-hosted", "linux")]
+        settings = dict(server=dict(connections=dict(forgejo=conn)), runner=dict(capacity=1, labels=labels),
+                        container=dict(network=compose_name(root, file)+"_default", docker_host="-",
+                                       privileged=False, valid_volumes=[]))
+        write(config, json.dumps(settings))
+        key.unlink(missing_ok=True)
+    cid = compose(root, file, "ps", "-q", "runner")
+    started = docker("inspect", "-f", "{{.State.StartedAt}}", cid)
+    if read(directory/"connected") == started:
+        return
+    for _ in range(30):
+        result = subprocess.run(["docker", "logs", "--since", started, "--tail", "60", cid], capture_output=True, timeout=10)
+        if b"declared successfully" in (result.stdout+result.stderr).lower():
+            write(directory/"connected", started)
+            return
+        time.sleep(1)
+    raise Failure("Forgejo runner did not connect. Inspect the runner logs privately")
+
+
 def provision_account(root, file, account):
     app, user = account["App"], account["Username"]
     if app == "jitsi":
@@ -1013,6 +1047,9 @@ def activate(root, req):
                 progress("Setting up "+account["App"]+" account")
                 provision_account(root, next_file, account)
                 write(root/".glx-account.json", json.dumps({"Username": account["Username"]}))
+            if "runner" in req["Images"] and json.loads(read(root/".glx-hub.json") or "{}").get("Runner"):
+                progress("Registering Forgejo Actions runner")
+                setup_runner(root, next_file)
             if req["Routes"] or previous.get("Routes"):
                 proxy_change(req)
     except Exception:
@@ -1194,7 +1231,7 @@ def access(root, action, spec):
 
 
 def offline_install(req, stream):
-    files = req["Bundle"]
+    files = req["Bundle"] or []
     info = platform.freedesktop_os_release()
     check(info["ID"] == "ubuntu" and info["VERSION_ID"] in ("22.04", "24.04"), "Unsupported Ubuntu target")
     check(shutil.disk_usage("/var/tmp").free > sum(f["Size"] for f in files), "Insufficient staging space")
@@ -1224,12 +1261,26 @@ def offline_install(req, stream):
                 packages.append(str(path))
         if packages:
             progress("Verifying local Ubuntu package set")
-            args = ["apt-get", "--no-download", "--no-remove", "--no-install-recommends", "-y", "install", *packages]
+            # --no-download also prevents APT from staging local .deb files
+            # on Noble. An empty sources file AND private lists disable all
+            # remote candidates, including cached indexes on reused hosts.
+            sources = Path(tmp)/"empty.list"
+            sources.touch()
+            lists = Path(tmp)/"lists"
+            (lists/"partial").mkdir(parents=True)
+            args = ["apt-get", "-o", "Dir::Etc::sourcelist="+str(sources),
+                    "-o", "Dir::Etc::sourceparts=-", "-o", "Dir::State::lists="+str(lists),
+                    "--no-remove", "--no-install-recommends", "-y", "install", *packages]
             for flags in (["--simulate"], []):
                 progress("APT simulation" if flags else "Installing approved packages without downloads")
                 proc = subprocess.run([args[0], *flags, *args[1:]], env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"),
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=900)
                 check(proc.returncode == 0, "Offline APT failed. Check dependencies, architecture and package state")
+        if req.get("Target") == "server-recovery":
+            proc = subprocess.run(["systemctl", "enable", "--now", "docker"], capture_output=True, timeout=160)
+            check(proc.returncode == 0, "Could not start Docker after offline installation")
+            docker("info", "-f", "{{.ServerVersion}}")
+            docker("compose", "version")
         if archive:
             with archive.open("rb") as f:
                 docker("image", "load", stdin=f, timeout=1200)
@@ -1256,6 +1307,45 @@ def rank_sources(sources):
         return [ref for _, ref in sorted(zip(pool.map(probe, sources), sources))]
 
 
+def pull_hub_image(ref, arch, timeout):
+    # Docker suppresses layer byte counters on a pipe. Forward only counters.
+    import errno
+    import select
+    args = ["pull", "--platform", "linux/"+arch, ref]
+    try:
+        master, slave = os.openpty()
+    except OSError:
+        return docker(*args, timeout=timeout)
+    progress("Downloading image")
+    deadline = time.monotonic()+timeout
+    with os.fdopen(master, "rb", buffering=0) as stream, os.fdopen(slave, "wb") as tty:
+        with subprocess.Popen(["docker", *args], stdout=tty, stdin=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as proc:
+            tty.close()
+            pending = b""
+            try:
+                while True:
+                    if not select.select([stream], [], [], max(0, deadline-time.monotonic()))[0]:
+                        raise Failure("Image download timed out")
+                    try:
+                        chunk = stream.read(8192)
+                    except OSError as err:
+                        if err.errno != errno.EIO:
+                            raise
+                        break
+                    if not chunk:
+                        break
+                    *frames, pending = re.split(rb"[\r\n]", pending+chunk)
+                    pending = pending[-512:]
+                    for frame in frames:
+                        if re.fullmatch(rb"[0-9a-f]{12,64}: (Downloading [ 0-9.=<>/\[\]kKMGTB]+|Download complete *|Pull complete *)", frame):
+                            progress(frame.decode("ascii"))
+                check(proc.wait(timeout=max(1, deadline-time.monotonic())) == 0, "Image download failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
 def hub_image(req):
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     sources = req["Hub"]["Sources"]
@@ -1276,7 +1366,7 @@ def hub_image(req):
                 break
             try:
                 if pull:
-                    docker("pull", "--platform", "linux/" + arch, ref, timeout=min(300, max(1, deadline-time.monotonic())))
+                    pull_hub_image(ref, arch, min(300, max(1, deadline-time.monotonic())))
                 row = docker("image", "inspect", "-f", "{{.Os}}/{{.Architecture}} {{.Id}}", ref, optional=True)
                 if row.startswith("linux/" + arch + " "):
                     return dict(Images={"image": row.split()[1]})
@@ -1330,7 +1420,8 @@ def hub_manage(req, base=Path("/opt")):
         check(re.fullmatch("[a-z][a-z0-9-]{0,47}", name), "Invalid instance")
         root = base/("glx-"+name)
         trusted(root, True)
-        return dict(NeedsAccount=account_needed(root), Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
+        marker = json.loads(read(root/".glx-hub.json") or "{}")
+        return dict(Runner=marker.get("Runner", False), HubReserved=bool(marker), NeedsAccount=account_needed(root), Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
                                  and docker("info", "-f", "{{.ServerVersion}}", optional=True)
                                  and (not req["Domain"] or container())))
     h = req["Hub"]
@@ -1339,6 +1430,9 @@ def hub_manage(req, base=Path("/opt")):
     root = base/("glx-" + h["Name"])
     marker = root/".glx-hub.json"
     identity = {k: h[k] for k in ("App", "Name", "Domain", "IP")}
+    if h.get("Runner"):
+        check(h["App"] == "forgejo", "Only Forgejo supports runners")
+        identity["Runner"] = True
     with lock(base, wait=True):
         trusted(root, True)
         if not root.exists():
@@ -1357,6 +1451,8 @@ def hub_manage(req, base=Path("/opt")):
                     dest = stage/"data"/folder
                     dest.mkdir(mode=0o700)
                     os.chown(dest, uid, uid)
+                if identity.get("Runner"):
+                    (stage/".glx-runner").mkdir(mode=0o700)
                 stage.rename(root)
         check(json.loads(read(marker) or "{}") == identity, "Directory or instance already belongs to another deployment")
         with lock(root):
@@ -1382,23 +1478,61 @@ def hub_manage(req, base=Path("/opt")):
                                  "--must-change-password=true")
                 return dict(Report=result.splitlines())
             if record:
-                file = root/"docker-compose.yaml"
-                check(digest(read(file)) == record["Compose"] and stamp(root/".env") == record["Env"],
-                      "Deployment drift. Review before uninstall")
-                if record.get("Routes"):
-                    proxy_change(dict(Root=str(root), Routes=[], Domain=req["Domain"]))
-                try:
-                    compose(root, file, "down")
-                except Exception:
-                    if record.get("Routes"):
-                        proxy_change(dict(Root=str(root), Routes=record["Routes"], Domain=req["Domain"]))
-                    raise
-                active.replace(root/"images"/"uninstalled.json")
-                file.replace(root/"images"/"uninstalled.yaml")
+                uninstall_release(root, record, req["Domain"])
             return {}
 
 
+def uninstall_release(root, record, domain):
+    file = root/"docker-compose.yaml"
+    check(digest(read(file)) == record["Compose"] and stamp(root/".env") == record["Env"],
+          "Deployment drift. Review before uninstall")
+    if record.get("Routes"):
+        proxy_change(dict(Root=str(root), Routes=[], Domain=domain))
+    try:
+        compose(root, file, "down")
+    except Exception:
+        if record.get("Routes"):
+            proxy_change(dict(Root=str(root), Routes=record["Routes"], Domain=domain))
+        raise
+    active = root/"images"/"active.json"
+    active.replace(root/"images"/"uninstalled.json")
+    file.replace(root/"images"/"uninstalled.yaml")
+
+
+def uninstall_projects(req):
+    records = {}
+    with contextlib.ExitStack() as locks:
+        for folder in req["Roots"]:
+            check(re.fullmatch(r"/opt/[a-zA-Z0-9][a-zA-Z0-9_.-]*",folder) and folder != "/opt/caddy", "Invalid project root")
+            root = Path(folder)
+            trusted(root, True)
+            if not root.exists() and req["Force"]:
+                continue
+            check(root.is_dir(), "Project not deployed: "+folder)
+            locks.enter_context(lock(root))
+            trusted(root/"images", True)
+            check(not read(root/"images"/"pending.json") and not read(root/".glx-restore.json"), "Resolve pending operations first")
+            record = json.loads(read(root/"images"/"active.json") or "{}")
+            if not record and req["Force"]:
+                continue
+            check(record and digest(read(root/"docker-compose.yaml")) == record["Compose"] and
+                  stamp(root/".env") == record["Env"], "No matching active deployment in "+folder)
+            records[folder] = record
+        revision = digest(json.dumps(records))
+        if req["Dry"]:
+            return dict(Revision=revision, Report=[key+" · "+v["Release"] for key,v in records.items()])
+        check(req["Expected"] == revision, "Project changed during approval")
+        for folder, record in records.items():
+            progress("Removing "+folder)
+            uninstall_release(Path(folder), record, req["Domain"])
+    return {}
+
+
 def dispatch(req, stream):
+    if req["Action"] in ("server-backup","server-restore"):
+        return server_recovery(req, stream)
+    if req["Action"] == "project-uninstall":
+        return uninstall_projects(req)
     if req["Action"] == "hub-image":
         return hub_image(req)
     if req["Action"].startswith("hub-"):
@@ -1481,7 +1615,11 @@ def dispatch(req, stream):
         return dict(Free=state["Free"], CPUs=os.cpu_count(), Memory=stats()[1], Present=present,
                     Private=not file.exists() or file.stat().st_mode & 0o777 == 0o600)
     if action in ("inspect", "inventory"):
-        return inspect_project(root, req)
+        state = inspect_project(root, req)
+        if action == "inspect":
+            marker = json.loads(read(root/".glx-hub.json") or "{}")
+            state["Runner"] = marker.get("App") == "forgejo" and marker.get("Runner") is True
+        return state
     with lock(root):
         if action in ("push", "pull"):
             file = root/".env"

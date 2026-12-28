@@ -17,6 +17,13 @@
       "amd64": "sha256:28526dbf1dbdec32bb509d38a853c5d05d98bbb95e6cfefdd55a0aea9fa6bfb2",
       "arm64": "sha256:fdb839d9b3edb2cfd87fdd36339c4f159b03783bc4e6fedaf21c4a1e68c6cc61",
       "image": "codeberg.org/forgejo/forgejo@sha256:9e14382433760127c87cb78c4dbc44b45abbb0c09c8479812c8e99b3dc893429"
+    },
+    "runner": {
+      "ref": "data.forgejo.org/forgejo/runner:13.3.0",
+      "digest": "sha256:99467ac759767c1e47088d766dc452d70a64cd737b077e9a374cf97927c2f015",
+      "amd64": "sha256:5e6fdf081bf693506cf50591ded027bc23a9e6f7c926bca9ba270e8b99a2d743",
+      "arm64": "sha256:a7208819091c6ffc7b43e6e2e46a76e2a384121bf345c49d96a0f641b6b23a6c",
+      "image": "data.forgejo.org/forgejo/runner@sha256:99467ac759767c1e47088d766dc452d70a64cd737b077e9a374cf97927c2f015"
     }
   },
   "services": {

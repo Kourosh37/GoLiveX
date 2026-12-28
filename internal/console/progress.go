@@ -53,7 +53,7 @@ func (p *Progress) Set(label string, current, total int64) {
 		return
 	}
 	p.mu.Lock()
-	p.label, p.current, p.total = label, current, total
+	p.label, p.current, p.total, p.sizes = label, current, total, ""
 	p.mu.Unlock()
 }
 func (p *Progress) Bytes(label, sizes string, n, total int64) {

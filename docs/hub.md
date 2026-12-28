@@ -25,6 +25,28 @@ GoLiveX sends account data over SSH during activation. File Browser receives a b
 
 To add another Forgejo administrator later, run `glx app admin team-git owner owner@example.org --server iran` in a private terminal and change the temporary password.
 
+## Optional Forgejo Actions runner
+
+During the first `glx app install forgejo` or pack installation, press **Enter** to skip the runner or answer **y** to install it. This choice stays with the instance across updates and reinstalls. Existing instances keep their current setup. The runner adds 1 GiB to the memory check and 4 GiB to the disk check. Plan additional space for workflow images and build artifacts.
+
+Only enable this option for trusted repositories and workflows. The runner serves **all repositories on this Forgejo instance** and controls the host Docker daemon via its socket. A compromised runner could control the host. Job containers share the Forgejo network. They run without privileged mode, host volume permissions or an automatic Docker socket mount. Use a separate machine for untrusted jobs. Review [Forgejo Actions security](https://forgejo.org/docs/latest/admin/actions/security/) before enabling it.
+
+GoLiveX starts the pinned runner 13.3.0, registers it through the [Forgejo CLI](https://forgejo.org/docs/latest/admin/actions/registration/) and checks the connection. The root-only directory `/opt/glx-INSTANCE/.glx-runner` holds the runner token and connection settings. Protect this directory separately when backing up the server. Check `glx app installed` for the selection and the instance administration page for live runner status.
+
+Push this file as `.forgejo/workflows/smoke.yml` to a repository with Actions enabled.
+
+```yaml
+name: Smoke
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node --version
+```
+
+The runner takes one job at a time. The labels `ubuntu-latest`, `linux`, `docker` and `self-hosted` all select the Debian-based `node:22-bookworm` container. Use a workflow container for other toolchains. The Hub bundle includes the optional runner image. Job images and external actions are separate dependencies. For offline use, preload job images on the server and host required actions locally.
+
 ## Network and app requirements
 
 With Caddy, configure DNS for each name under the profile domain or use `--domain`. Without a proxy, Forgejo and File Browser bind the web port to loopback. Forward the displayed port via SSH. Review published SSH and UDP ports in the host firewall.
@@ -36,7 +58,7 @@ With Caddy, configure DNS for each name under the profile domain or use `--domai
 | [Jitsi Meet](https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-docker/) | stable-10655 | HTTPS required. Replace the example IP with the reachable media address. Forward the assigned UDP port unchanged. Choose a lowercase moderator username for Prosody. Guests can join. Test two clients across networks. TURN and STUN discovery are absent. |
 | [Rocket.Chat](https://docs.rocket.chat/docs/deploy-with-docker-docker-compose) | 9.1.2 | HTTPS required. Enter an email and display name for the administrator. Single MongoDB 8.0.19 replica and private NATS. Check AVX on x86. Complete vendor registration and confirm air-gapped licensing before isolation. |
 
-All nine images have Linux amd64 and arm64 digest records. Runtime integration tests used amd64. A successful health check covers service readiness. It cannot certify media, delivery of email, license activation or external DNS.
+All ten Hub images have Linux amd64 and arm64 digest records. Runtime integration tests used amd64. A successful health check covers service readiness. It cannot certify media, delivery of email, license activation or external DNS.
 
 ## Operations
 
@@ -52,7 +74,7 @@ glx app rollback team-git --to RELEASE_ID --dry-run
 glx app uninstall team-git
 ```
 
-Use import on another workstation with the same server profile. Start, stop, restart, backup, restore and rollback forward to the existing project commands. Check [backup requirements](project-backups.md), take an application-consistent backup and rehearse restoration before upgrades. Update uses the embedded release. Rollback cannot undo database migrations. Uninstall removes managed containers and routes after approval and retains data, environment and the reservation. Keep at least one project in the workspace.
+Use import on another workstation with the same server profile. Start, stop, restart, backup, restore and rollback forward to the existing project commands. Check [backup requirements](project-backups.md), take an application-consistent backup and rehearse restoration before upgrades. Update uses the embedded release. Rollback cannot undo database migrations. Uninstall removes managed containers and routes after approval and retains data, environment and the reservation. The last workspace registration stays in place. See [server recovery](server-recovery.md) for whole-host backups including the optional runner.
 
 ## Disconnected targets
 

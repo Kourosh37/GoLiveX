@@ -158,7 +158,7 @@ func addFleet(root *cobra.Command, ctx context.Context, file *string) {
 	root.MarkFlagsMutuallyExclusive("server", "env")
 
 	parent, _, _ := root.Find([]string{"server"})
-	parent.AddCommand(serverAdd(file), serverCompare(ctx, file), fleetStatus(ctx, file, false))
+	parent.AddCommand(serverArchive(ctx, file, "backup"), serverArchive(ctx, file, "restore"), serverArchive(ctx, file, "verify"), changeIP(ctx, file), serverAdd(file), serverCompare(ctx, file), fleetStatus(ctx, file, false))
 	for _, action := range []string{"list", "current", "use", "remove", "edit"} {
 		cmd := command(action, "Manage local server profiles", "server "+action, nil)
 		if action == "use" || action == "remove" || action == "edit" {
@@ -259,7 +259,7 @@ func addFleet(root *cobra.Command, ctx context.Context, file *string) {
 		}
 		all, _ := cmd.Flags().GetBool("all")
 		multi := cmd.Flags().Changed("targets") || all && (cmd == status || cmd == monitor || cmd.Parent() != nil && (cmd.Parent().Name() == "observe" || cmd.Parent().Name() == "security"))
-		admin := cmd.Parent() == parent && slices.Contains([]string{"add", "edit", "list", "current", "use", "remove", "compare", "overview"}, cmd.Name()) || cmd.Name() == "promote"
+		admin := cmd.Parent() == parent && slices.Contains([]string{"add", "edit", "list", "current", "use", "remove", "compare", "overview", "restore", "verify"}, cmd.Name()) || cmd.Name() == "promote"
 		if multi || admin {
 			if explicit {
 				return errors.New("this operation selects profiles explicitly. Omit --server and --env")

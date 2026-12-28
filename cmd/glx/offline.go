@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Kourosh37/GoLiveX/internal/acquire"
+	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/spf13/cobra"
 )
 
@@ -107,9 +108,11 @@ func prepareBundle(ctx context.Context, dir, packages string, images []string) e
 		}
 		items = append(items, info)
 	}
+	var total int64
 	for _, item := range items {
-		fmt.Println(item.Name, item.Size, "bytes", item.Sum)
+		total += item.Size
 	}
+	fmt.Fprintf(os.Stderr, "Prepared %d files · %s\n", len(items), transferSize(total))
 	b, e := json.MarshalIndent(items, "", "  ")
 	if e != nil {
 		return e
@@ -239,7 +242,7 @@ func downloadBundle(ctx context.Context, file, dir string, images []string) erro
 		if ref == "caddy:2-alpine" && imageID(ctx, ref, state.Platform) == "" {
 			source = caddyPinned
 		}
-		id, err := acquire.Resolve(ctx, acquire.Docker, source, state.Platform, publicImage(source), false)
+		id, err := resolveImage(ctx, os.Stderr, "Downloading image", source, state.Platform, publicImage(source), false)
 		if err != nil {
 			return err
 		}
@@ -262,18 +265,28 @@ func downloadBundle(ctx context.Context, file, dir string, images []string) erro
 		"22.04": "library/ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f",
 		"24.04": "library/ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09",
 	}
-	id, err := acquire.Resolve(ctx, acquire.Docker, base[state.Ubuntu], state.Platform, true, false)
+	id, err := resolveImage(ctx, os.Stderr, "Downloading image", base[state.Ubuntu], state.Platform, true, false)
 	if err != nil {
 		return err
 	}
 	script := `set -eu
 mkdir -p /tmp/bundle/partial
 fetch() {
+ set -- "$@" -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12 -o Acquire::Languages=none
  apt-get "$@" -o Acquire::Retries=1 -o APT::Update::Error-Mode=any update &&
- apt-get "$@" --download-only --yes --no-install-recommends -o Dir::Cache::archives=/tmp/bundle install docker.io docker-compose-v2 curl ca-certificates systemd-timesyncd
+ apt-get "$@" --download-only --reinstall --yes --no-install-recommends -o Dir::Cache::archives=/tmp/bundle install docker.io docker-compose-v2 curl ca-certificates systemd-timesyncd
 }
 fetch && exit 0
+# Minimal Ubuntu images have no CA bundle. Bootstrap it through APT's
+# signed package indexes before trying HTTPS mirrors.
 . /etc/os-release
+if ! test -s /etc/ssl/certs/ca-certificates.crt; then
+ for base do
+  echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://${base#https://} $VERSION_CODENAME main" >/tmp/ubuntu.list
+  apt-get -o Acquire::http::Timeout=8 -o Dir::Etc::sourcelist=/tmp/ubuntu.list -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update &&
+  apt-get -o Acquire::http::Timeout=8 -o Dir::Etc::sourcelist=/tmp/ubuntu.list -o Dir::Etc::sourceparts=- --no-install-recommends -y install ca-certificates && break
+ done
+fi
 for base do
  for suffix in '' -updates -security; do
   echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $base $VERSION_CODENAME$suffix main restricted universe multiverse"
@@ -287,8 +300,8 @@ exit 1
 		args = append(args, acquire.Bases("ubuntu")...)
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	meter := console.Start(os.Stderr, "Preparing Ubuntu packages")
+	defer meter.Close()
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -300,5 +313,6 @@ exit 1
 	if _, e = dockerOutput(ctx, "cp", name+":/tmp/bundle/.", tmp); e != nil {
 		return e
 	}
+	meter.Finish(true)
 	return prepareBundle(ctx, dir, tmp, images)
 }

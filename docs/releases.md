@@ -14,6 +14,8 @@ Diff compares captured file checksums, topology, migrations and runtime key name
 
 Exact image IDs already present skip transfer. GoLiveX splits Docker save output at OCI blobs, Docker layer archives and large archive members, then into chunks up to 4 MiB before compression. The client sends missing or damaged compressed chunks over SSH, retries interrupted batches and shows transfer progress and speed on an interactive terminal. The upload counter shows compressed bytes sent against the missing bytes for that image. Successful progress bars remain at 100% in the terminal. Offline bundle uploads and backup restores also show sent and total bytes. Small chunks share a bounded SSH batch. The transfer helper is compressed separately. The server verifies the reassembled archive and loaded image identity. Reuse depends on matching GoLiveX chunks. Arbitrary layers in the Docker store cannot supply missing archive bytes.
 
+Update downloads, verified package downloads and backup downloads show received and total bytes. A question mark means the source has not provided the length. The final counter uses the measured size. Docker pull counters add up the compressed layers for which Docker reports byte counts. The total can grow as new layers start. Cached or very small layers may have no counters. If the Docker CLI cannot provide interactive output, GoLiveX keeps the stage indicator.
+
 Rerun the same deployment with `--resume` to reuse a verified local archive manifest for the same immutable image ID. Resolve any pending activation first. Schedule cleanup away from transfers.
 
 ```sh

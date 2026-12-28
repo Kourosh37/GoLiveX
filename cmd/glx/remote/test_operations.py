@@ -73,6 +73,11 @@ class OperationsTest(unittest.TestCase):
         with self.assertRaises(ops.Failure):
             db.stored(key, False)
 
+    def test_download_size(self):
+        with patch.object(ops, "emit") as emit:
+            ops.backup_stream(io.BytesIO(b"payload"), None, 7)
+            emit.assert_called_once_with(Data="cGF5bG9hZA==", TransferTotal=7)
+
     def test_transfer_checks_length(self):
         src = io.BytesIO(b"0123456789")
         dest = io.BytesIO()

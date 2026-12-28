@@ -163,7 +163,7 @@ func fetchPackage(ctx context.Context, client *http.Client, src, sum, dest strin
 	}
 	defer os.Remove(f.Name())
 	h := sha256.New()
-	_, e = io.Copy(io.MultiWriter(f, h), resp.Body)
+	_, e = transfer(io.MultiWriter(f, h), resp.Body, resp.ContentLength)
 	closeErr := f.Close()
 	if e != nil {
 		return e

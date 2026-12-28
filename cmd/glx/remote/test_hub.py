@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import json
 import os
@@ -30,6 +31,76 @@ class HubTest(unittest.TestCase):
             data.write_text("test")
             deploy.hub_manage(dict(req, Action="hub-remove"), base)
             self.assertEqual(data.read_text(), "test")
+
+    def test_runner_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"), patch.object(host, "trusted"):
+            base = Path(tmp)
+            h = dict(App="forgejo", Name="git", Runner=True, Domain="", IP="", CPU=1, Disk=1, Memory=1)
+            req = dict(Action="hub-init", Hub=h)
+            deploy.hub_manage(req, base)
+            self.assertTrue((base/"glx-git"/".glx-runner").is_dir())
+            self.assertTrue(deploy.hub_inventory(base)["Instances"][0]["Runner"])
+            with self.assertRaises(deploy.Failure):
+                deploy.hub_manage(dict(req, Hub=dict(h, Runner=False)), base)
+            with self.assertRaises(deploy.Failure):
+                deploy.hub_manage(dict(req, Hub=dict(h, Name="other", App="jitsi")), base)
+
+    @unittest.skipUnless(os.getenv("GLX_TEST_RUNNER") == "1", "requires trusted Docker socket and preloaded job image")
+    def test_runner_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"), patch.object(host, "trusted"):
+            root = Path(tmp)
+            file = root/"compose.json"
+            (root/".env").touch()
+            (root/".glx-runner").mkdir()
+            manifest = json.loads((Path(__file__).parent.parent/"hub"/"forgejo.json").read_text())
+            web = manifest["services"]["web"]
+            web.pop("ports")
+            web["image"] = manifest["images"]["web"]["digest"]
+            web["volumes"] = ["git:/data"]
+            web["environment"].update(FORGEJO__actions__ENABLED="true", FORGEJO__server__SSH_PORT="22",
+                                      FORGEJO__server__SSH_DOMAIN="localhost", FORGEJO__server__ROOT_URL="http://localhost:3000/")
+            runner = dict(image=manifest["images"]["runner"]["digest"], user="0:0",
+                          volumes=["/var/run/docker.sock:/var/run/docker.sock", "./.glx-runner:/etc/glx:ro"],
+                          command=["sh", "-ec", "until test -s /etc/glx/config.json; do sleep 1; done; exec forgejo-runner daemon --config /etc/glx/config.json"])
+            file.write_text(json.dumps(dict(services=dict(web=web, runner=runner), volumes=dict(git={}),
+                                            networks=dict(default=dict(internal=True)))))
+            try:
+                deploy.compose(root, file, "up", "-d", "--pull", "never")
+                cid = deploy.compose(root, file, "ps", "-q", "web")
+                for _ in range(25):
+                    try:
+                        deploy.account_api(cid, 3000, "/api/healthz", "GET")
+                        break
+                    except (OSError, deploy.Failure):
+                        time.sleep(1)
+                account = dict(App="forgejo", Username="glxowner", Email="test@example.com", Password="Demo$Test!42")
+                deploy.provision_account(root, file, account)
+                deploy.setup_runner(root, file)
+                deploy.setup_runner(root, file)
+
+                def api(path, method="GET", data=None):
+                    return deploy.account_api(cid, 3000, "/api/v1/"+path, method, data, auth="glxowner:"+account["Password"])
+
+                api("user/repos", "POST", dict(name="test", auto_init=True, default_branch="main"))
+                repo = "repos/glxowner/test/"
+                workflow = b"""name: Smoke
+on: [push]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: test ! -S /var/run/docker.sock && node -v
+"""
+                api(repo+"contents/.forgejo/workflows/test.yml", "POST",
+                    dict(content=base64.b64encode(workflow).decode(), message="test"))
+                for _ in range(30):
+                    runs = api(repo+"actions/runs")["workflow_runs"]
+                    if runs and runs[0]["status"] == "success":
+                        return
+                    time.sleep(2)
+                self.fail("Forgejo Actions workflow did not succeed")
+            finally:
+                deploy.compose(root, file, "down", "-v", "-t", "1")
 
     def test_first_account_only(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"):

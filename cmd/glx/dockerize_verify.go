@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Kourosh37/GoLiveX/internal/acquire"
 	"github.com/Kourosh37/GoLiveX/internal/ci"
 	"github.com/Kourosh37/GoLiveX/internal/console"
 	"github.com/Kourosh37/GoLiveX/internal/dockerize"
@@ -230,9 +229,7 @@ func verifyDocker(ctx context.Context, dir string, p dockerize.Plan, stack produ
 			return e
 		}
 		for _, image := range missing {
-			meter := console.Start(d.out, "Pulling "+image)
-			_, e = acquire.Resolve(ctx, acquire.Docker, image, "", false, false)
-			meter.Finish(e == nil)
+			_, e = resolveImage(ctx, d.out, "Pulling "+image, image, "", false, false)
 			if e != nil {
 				return fmt.Errorf("pull %s: %w", image, e)
 			}

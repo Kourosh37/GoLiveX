@@ -113,6 +113,31 @@ func resolve(ctx context.Context, run Runner, ref, platform string, public, offl
 		}
 	}
 	if !offline {
+		if Mirrorable(ref) {
+			// Keep normal Docker credentials and tag freshness on the primary path.
+			c, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			args := []string{"pull"}
+			if platform != "" {
+				args = append(args, "--platform", platform)
+			}
+			_, e := run(c, append(args, ref)...)
+			cancel()
+			if e == nil {
+				if id := inspect(ref); id != "" {
+					return id, nil
+				}
+			}
+			if pin := tagPin(ctx, ref); pin != "" {
+				id, err := resolve(ctx, run, pin, platform, true, false, probe)
+				if err == nil {
+					if _, err = run(ctx, "image", "tag", id, ref); err != nil {
+						return "", err
+					}
+					return id, nil
+				}
+				return "", err
+			}
+		}
 		sources = rank(ctx, sources, probe)
 		for attempt := 0; attempt < 2; attempt++ {
 			for _, src := range sources {

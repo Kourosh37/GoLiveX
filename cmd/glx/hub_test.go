@@ -94,3 +94,41 @@ func TestHubScope(t *testing.T) {
 		}
 	}
 }
+
+func TestForgejoRunnerOptIn(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		dir := t.TempDir()
+		h := hubRequest{Name: "git", App: "forgejo", Runner: enabled}
+		if e := hubProject(catalog["forgejo"], h, dir); e != nil {
+			t.Fatal(e)
+		}
+		_, stack, err := parseDeploy(dir, "", map[string]bool{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner, ok := stack.Services["runner"]
+		if ok != enabled || len(runner.Volumes) > 0 {
+			t.Fatal("socket access in generated project")
+		}
+		if !enabled {
+			continue
+		}
+		if stack.Services["web"].Environment["FORGEJO__actions__ENABLED"] != "true" {
+			t.Fatal("actions disabled")
+		}
+		runner.Command = []string{"untrusted"}
+		runner.Environment = map[string]string{"ENV": "untrusted"}
+		stack.Services["runner"] = runner
+		j := &job{stack: stack}
+		hubPorts(j)
+		if len(j.stack.Services["runner"].Volumes) > 0 {
+			t.Fatal("unapproved socket")
+		}
+		j.state.Runner = true
+		hubPorts(j)
+		r := j.stack.Services["runner"]
+		if len(r.Volumes) != 2 || len(r.Environment) != 0 || r.Command[0] != "sh" || !strings.Contains(r.Volumes[0], "docker.sock") {
+			t.Fatal(r)
+		}
+	}
+}

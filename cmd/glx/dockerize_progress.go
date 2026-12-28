@@ -48,8 +48,8 @@ func (p *buildProgress) event(data []byte) {
 			Cached                                  bool
 		}
 		Statuses []struct {
-			ID, Completed string
-			Current       int64
+			ID, Completed  string
+			Current, Total int64
 		}
 	}
 	if json.Unmarshal(data, &event) != nil {
@@ -84,6 +84,18 @@ func (p *buildProgress) event(data []byte) {
 		}
 	}
 	for _, v := range event.Statuses {
+		if p.meter != nil && v.Current > 0 && (strings.HasPrefix(v.ID, "transferring context") || digestID.MatchString(v.ID)) {
+			label := "Downloading layer"
+			if strings.HasPrefix(v.ID, "transferring context") {
+				label = "Sending context"
+			}
+			total := v.Total
+			if total <= 0 && v.Completed != "" {
+				total = v.Current
+			}
+			m := downloadMeter{total: total, received: v.Current}
+			p.meter.Bytes(label, m.sizes(), v.Current, total)
+		}
 		if p.meter == nil && strings.HasPrefix(v.ID, "transferring context") && v.Completed != "" && v.Current > 0 {
 			fmt.Fprintf(p.out, "  Context transferred · %d bytes\n", v.Current)
 		}

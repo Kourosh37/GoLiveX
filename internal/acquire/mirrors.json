@@ -23,5 +23,8 @@
   ],
   "mcr.microsoft.com": [
     "mcr-mirror.liara.ir"
+  ],
+  "codeberg.org": [
+    "data.forgejo.org"
   ]
 }

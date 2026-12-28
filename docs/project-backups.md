@@ -1,5 +1,7 @@
 # Encrypted project backups and migration
 
+For a single encrypted archive with Ubuntu runtime packages, selective offline recovery and SSH address changes, see [server recovery](server-recovery.md).
+
 Use `glx backup` for a deployed project and [glx db backup](databases.md) for a single logical database dump. Practice on a disposable deployment before scheduling production downtime.
 
 ## Requirements

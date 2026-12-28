@@ -58,12 +58,12 @@ def backup_stream(src, dest, size=None):
         if not buf:
             break
         if dest is None:
-            emit(Data=base64.b64encode(buf).decode())
+            emit(Data=base64.b64encode(buf).decode(), TransferTotal=size or 0)
         else:
             dest.write(buf)
         total += len(buf)
         now = time.monotonic()
-        if now - last >= 1:
+        if dest is not None and now - last >= 1:
             rate = total / (now - start)
             eta = f" / {size} bytes · ETA {(size - total) / rate:.0f}s" if size else " bytes"
             progress(f"{total}{eta} · {rate / 1048576:.2f} MiB/s")

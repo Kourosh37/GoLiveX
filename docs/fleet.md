@@ -1,5 +1,7 @@
 # Multiple servers and environments
 
+For a single encrypted archive with Ubuntu runtime packages, selective offline recovery and SSH address changes, see [server recovery](server-recovery.md).
+
 Start in a trusted [workspace](workspaces.md) with a validated `golivex.yaml`. The examples assume it contains an application called `api`. Prepare SSH host keys and noninteractive sudo on disposable hosts before deployment. Ignore `.golivex/`, private SSH keys, certificates, `.env` and `.env.*` in Git. Check for already tracked secrets separately. Treat profile files and the saved target as trusted local configuration.
 
 ## Register and select hosts
