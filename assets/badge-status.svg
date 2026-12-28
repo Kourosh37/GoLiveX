@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="94" height="20" role="img" aria-labelledby="title">
-  <title id="title">status: v1.8.0</title>
+  <title id="title">status: v1.9.0</title>
   <rect width="46" height="20" fill="#102c43"/>
   <rect x="46" width="48" height="20" fill="#62f3cf"/>
   <g font-family="Verdana, DejaVu Sans, sans-serif" font-size="11" text-anchor="middle">
     <text x="23" y="14" fill="#fff">status</text>
-    <text x="70" y="14" fill="#102c43">v1.8.0</text>
+    <text x="70" y="14" fill="#102c43">v1.9.0</text>
   </g>
 </svg>

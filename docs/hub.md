@@ -17,6 +17,19 @@ glx app installed --server iran
 
 The dashboard Actions menu opens the browser. Choose a unique lowercase instance name starting with a letter, up to 48 letters, digits or hyphens. The installer writes generated files below `.golivex/hub`, registers a workspace project and reserves `/opt/glx-INSTANCE` on the target. Each instance has its own data, Compose project, environment and release state. Keep generated files intact. Retry with the same options after correcting a failed prerequisite. Check [recovery](reliability.md) if a release is pending.
 
+## Resource checks
+
+Before asking for the first account, GoLiveX compares the selected app's CPU, available RAM and free disk requirements with the host. The Forgejo estimate includes the optional runner when selected. RAM uses Linux `MemAvailable` and excludes swap.
+
+If CPU or RAM falls short, review the table and type `y` to continue for that app. Press Enter to stop. A busy host can slow down or lose services to the Linux out-of-memory killer. The following commands accept that risk for a single install or every member of a pack.
+
+```sh
+glx app install rocketchat --domain chat.example.org --allow-low-resources
+glx pack install developer --allow-low-resources
+```
+
+The flag does not change the estimates, allocate memory, bypass account prompts, or persist in the workspace. Free disk, supported architecture, and MongoDB's AVX requirement for Rocket.Chat on x86-64 remain mandatory. GLX checks resources again when reserving the server directory. If available resources changed, retry with the same instance name and options.
+
 ## First account
 
 First-time installation requires an interactive terminal. Each new instance, including each app in a pack, asks for a username and a hidden password with confirmation. Use 1–32 ASCII letters or digits with optional internal hyphens or underscores. Passwords require at least 12 characters and at most 72 UTF-8 bytes. Updates and reinstalls with retained instance state preserve existing accounts. Use the app's recovery procedure to reset a forgotten password.

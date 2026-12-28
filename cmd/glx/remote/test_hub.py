@@ -15,6 +15,32 @@ import host
 
 
 class HubTest(unittest.TestCase):
+    def test_first_install_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"), patch.object(host, "trusted"):
+            base = Path(tmp)
+            h = dict(App="filebrowser", Name="files", Domain="", IP="", CPU=2, Disk=128, Memory=512)
+            req = dict(Action="hub-init", Hub=h)
+            capacity = dict(CPUs=1, Memory=256 << 20, Free=128 << 20)
+            with patch.object(deploy, "hub_capacity", return_value=capacity):
+                for value in (False, "true", 1):
+                    h["AllowLowResources"] = value
+                    with self.assertRaisesRegex(deploy.Failure, "CPU or RAM"):
+                        deploy.hub_manage(req, base)
+                h["AllowLowResources"] = True
+                capacity["Free"] -= 1
+                with self.assertRaisesRegex(deploy.Failure, "disk"):
+                    deploy.hub_manage(req, base)
+                self.assertFalse((base/"glx-files").exists())
+                capacity["Free"] += 1
+                deploy.hub_manage(req, base)
+                marker = json.loads((base/"glx-files"/".glx-hub.json").read_text())
+                self.assertNotIn("AllowLowResources", marker)
+
+    def test_rocketchat_requires_avx(self):
+        with patch.object(deploy.platform, "machine", return_value="x86_64"), patch.object(Path, "read_text", return_value="flags : sse avx2"):
+            with self.assertRaisesRegex(deploy.Failure, "AVX"):
+                deploy.hub_capacity(Path("/"), "rocketchat")
+
     def test_inventory(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "trusted"), patch.object(host, "trusted"):
             base = Path(tmp)

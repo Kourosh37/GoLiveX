@@ -186,15 +186,15 @@ Run the release tests and review the [deployment checks](deployment-handoff.md).
 
 ```sh
 git push origin main
-git tag -a v1.8.1 -m "GoLiveX v1.8.1"
-git push origin refs/tags/v1.8.1
+git tag -a v1.9.1 -m "GoLiveX v1.9.1"
+git push origin refs/tags/v1.9.1
 ```
 
 The tag triggers tests, six cross-builds and publication of the installers, binaries and SHA256SUMS. For Forgejo, push main and the new tag to the Forgejo remote instead. Replace the example version with the next unused version.
 
 ```sh
 git push forgejo main
-git push forgejo refs/tags/v1.8.1
+git push forgejo refs/tags/v1.9.1
 ```
 
 Forgejo runs tests on main and publishes only stable version tags. Its workflow uses the GLX runner’s `docker` label, the internal Forgejo service at `http://web:3000`, and the built-in job token. A draft becomes public after all nine assets upload.
@@ -262,3 +262,4 @@ Each project gets its own Compose file, environment and persistent data. Caddy m
 | v1.4.0 | [GoLiveX Hub](hub.md) and [mirror selection](mirrors.md) |
 | v1.5.0 | [Smaller Docker builds](dockerize.md#smaller-builds-and-transfers), [incremental transfers](releases.md#transfer) and live terminal progress |
 | v1.8.0 | Forgejo releases and automatic update source selection |
+| v1.9.0 | [Hub resource checks and optional CPU and RAM override](hub.md#resource-checks) |

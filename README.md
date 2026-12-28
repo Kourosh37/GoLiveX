@@ -137,6 +137,8 @@ glx app install forgejo --domain git.example.com
 glx app installed
 ```
 
+Short on RAM or CPU? Review the [resource check](docs/hub.md#resource-checks) before entering account details. Use `--allow-low-resources` to accept the warning for one install. Disk and hardware checks still apply.
+
 The optional [Forgejo Actions runner](docs/hub.md#optional-forgejo-actions-runner) serves every repository on the instance and controls the host Docker daemon. Enable it only for trusted workflows.
 
 ## Operations

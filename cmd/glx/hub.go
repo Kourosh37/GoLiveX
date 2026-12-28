@@ -35,6 +35,7 @@ type hubApp struct {
 	Services                                   map[string]runtimeService
 }
 type hubRequest struct {
+	AllowLowResources                   bool   `json:",omitempty"`
 	Runner                              bool   `json:",omitempty"`
 	Child                               string `json:",omitempty"`
 	Username, Email                     string
@@ -342,6 +343,34 @@ func showInstance(cmd *cobra.Command, h hubRequest) {
 		fmt.Fprintln(cmd.OutOrStdout(), k, "→", h.Bindings[k])
 	}
 }
+
+// Only CPU and available RAM are estimates. Approval belongs to this install,
+// never to a stored workspace, a release or another member of the pack.
+func checkHubResources(ctx context.Context, d dialogue, h *hubRequest, st remoteState) error {
+	memory, disk := st.Memory>>20, st.Free>>20
+	low := st.CPUs < h.CPU || memory < int64(h.Memory)
+	if !low && disk >= int64(h.Disk) {
+		return nil
+	}
+	fmt.Fprintf(d.out, "\n%s · server resources\n%-14s %12s %12s\n", h.Name, "Resource", "Required", "Available")
+	fmt.Fprintf(d.out, "%-14s %12d %12d\n", "CPU cores", h.CPU, st.CPUs)
+	fmt.Fprintf(d.out, "%-14s %12d %12d\n", "RAM (MiB)", h.Memory, memory)
+	fmt.Fprintf(d.out, "%-14s %12d %12d\n", "Disk (MiB)", h.Disk, disk)
+	if disk < int64(h.Disk) {
+		return errors.New("insufficient free disk space for " + h.Name)
+	}
+	fmt.Fprintln(d.out, "Warning: low CPU or RAM can slow services or cause out-of-memory kills.")
+	if h.AllowLowResources {
+		fmt.Fprintln(d.out, "Continuing with --allow-low-resources.")
+		return nil
+	}
+	if err := d.approve(ctx, "Continue installation anyway?"); err != nil {
+		return err
+	}
+	h.AllowLowResources = true
+	return nil
+}
+
 func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubRequest, offline, update bool) error {
 	c, e := load(file)
 	if e != nil {
@@ -375,7 +404,7 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if e != nil {
 		return e
 	}
-	st, e := s.call(ctx, "hub-runtime", rollout{Domain: h.Domain, Hub: &hubRequest{Name: h.Name}}, nil)
+	st, e := s.call(ctx, "hub-runtime", rollout{Domain: h.Domain, Hub: &hubRequest{Name: h.Name, App: h.App}}, nil)
 	if e != nil {
 		return e
 	}
@@ -386,6 +415,13 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 			return err
 		}
 		h.Runner = err == nil
+	}
+	a = hubVariant(a, h)
+	h.Memory, h.Disk, h.CPU, h.Owners = a.Memory, a.Disk, a.CPU, a.Owners
+	if !st.HubReserved && !update {
+		if err := checkHubResources(ctx, prompts(cmd), &h, st); err != nil {
+			return err
+		}
 	}
 	var account *hubAccount
 	if st.NeedsAccount {
@@ -405,8 +441,6 @@ func hubInstall(ctx context.Context, cmd *cobra.Command, file string, h hubReque
 	if e = registerHub(ctx, file, c, h, update); e != nil {
 		return e
 	}
-	a = hubVariant(a, h)
-	h.Memory, h.Disk, h.CPU, h.Owners = a.Memory, a.Disk, a.CPU, a.Owners
 	if _, e = s.call(ctx, "hub-init", rollout{Hub: &h}, nil); e != nil {
 		return e
 	}
@@ -448,6 +482,7 @@ func addHub(parentRoot *cobra.Command, ctx context.Context, file *string) {
 			var dir, platform string
 			var offline, include bool
 			if action == "install" {
+				cmd.Flags().BoolVar(&h.AllowLowResources, "allow-low-resources", false, "Accept low CPU or RAM for this install (disk and hardware checks still apply)")
 				cmd.Flags().BoolVar(&offline, "offline", false, "Use only cached images")
 				cmd.Flags().StringVar(&h.IP, "advertise-ip", "", "Reachable Jitsi media IP")
 				if !group {

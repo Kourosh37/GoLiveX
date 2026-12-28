@@ -1410,6 +1410,16 @@ def hub_inventory(base):
     return dict(Instances=rows)
 
 
+def hub_capacity(base, app):
+    arch = platform.machine()
+    check(arch in ("x86_64", "aarch64"), "Unsupported Hub architecture")
+    if app == "rocketchat" and arch == "x86_64":
+        flags = [line.split() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                 if line.startswith("flags")]
+        check(flags and all("avx" in row for row in flags), "Rocket.Chat requires AVX for MongoDB on x86_64")
+    return dict(CPUs=os.cpu_count() or 0, Memory=stats()[1], Free=shutil.disk_usage(base).free)
+
+
 def hub_manage(req, base=Path("/opt")):
     action = req["Action"]
     trusted(base, True)
@@ -1421,7 +1431,7 @@ def hub_manage(req, base=Path("/opt")):
         root = base/("glx-"+name)
         trusted(root, True)
         marker = json.loads(read(root/".glx-hub.json") or "{}")
-        return dict(Runner=marker.get("Runner", False), HubReserved=bool(marker), NeedsAccount=account_needed(root), Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
+        return dict(**hub_capacity(base, req["Hub"].get("App")), Runner=marker.get("Runner", False), HubReserved=bool(marker), NeedsAccount=account_needed(root), Healthy=bool(shutil.which("docker") and docker("compose", "version", optional=True)
                                  and docker("info", "-f", "{{.ServerVersion}}", optional=True)
                                  and (not req["Domain"] or container())))
     h = req["Hub"]
@@ -1437,8 +1447,11 @@ def hub_manage(req, base=Path("/opt")):
         trusted(root, True)
         if not root.exists():
             check(action == "hub-init", "Unknown Hub instance")
-            if stats()[1] < h["Memory"] << 20 or shutil.disk_usage(base).free < h["Disk"] << 20 or os.cpu_count() < h["CPU"]:
-                raise Failure("Insufficient resources for " + h["Name"])
+            capacity = hub_capacity(base, h["App"])
+            check(capacity["Free"] >= h["Disk"] << 20, "Insufficient disk space for " + h["Name"])
+            if capacity["Memory"] < h["Memory"] << 20 or capacity["CPUs"] < h["CPU"]:
+                check(h.get("AllowLowResources") is True,
+                      "Insufficient CPU or RAM for " + h["Name"] + ". Retry to review available resources.")
             with tempfile.TemporaryDirectory(dir=base) as tmp:
                 stage = Path(tmp)/"project"
                 stage.mkdir(mode=0o750)
