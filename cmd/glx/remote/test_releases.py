@@ -21,6 +21,7 @@ class ReleaseTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enter(patch.object(deploy, "CHUNKS", self.root/"test-cache"))
         self.images = self.root/"images"
         self.images.mkdir()
         (self.root/"data").mkdir()

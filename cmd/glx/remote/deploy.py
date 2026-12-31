@@ -490,6 +490,160 @@ def chunk_data(part):
     return None
 
 
+RELEASE_FILES = {"release.json", "manifest.json", "compose.yaml", "previous.json",
+                 "previous.yaml", "preview.yaml"}
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+CHUNK_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def remember_transfer(root, art):
+    # The missing request has the complete manifest, unlike individual batches.
+    if not IMAGE_ID.fullmatch(art["ID"]):
+        return
+    refs = CHUNKS/".refs"
+    sums = sorted({chunk_path(part).name for part in art["Chunks"]})
+    with lock(CHUNKS, wait=True):
+        trusted(refs, directory=True)
+        refs.mkdir(mode=0o700, exist_ok=True)
+        # Lease the image across SSH calls, including an upload by a second project.
+        lease = refs/("lease-" + digest(str(root)) + "-" + art["ID"][7:])
+        write(lease, "")
+        write(refs/art["ID"][7:], json.dumps(sums))
+
+
+def owned_release_files(folder):
+    files = list(folder.iterdir())
+    if all(f.name in RELEASE_FILES and not f.is_symlink() and f.is_file() for f in files):
+        return files
+    return []
+
+
+def retained_images(root, active):
+    # A runtime tag and its chunks may belong to multiple /opt projects.
+    keep, obsolete = set(), {}
+    protected = {active["Release"], active.get("Previous")}
+    for project in root.parent.iterdir():
+        if project.is_symlink() or not project.is_dir():
+            continue
+        images = project/"images"
+        if images.is_symlink() or not images.is_dir():
+            continue
+        if project != root and not any((images/name).exists() for name in ("active.json", "pending.json")):
+            continue
+        trusted(project, directory=True)
+        trusted(images, directory=True)
+        for name in ("active.json", "pending.json"):
+            record = json.loads(read(images/name) or "{}")
+            keep.update(record.get("Images", {}).values())
+        for folder in images.iterdir():
+            if folder.is_symlink() or not folder.is_dir() or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", folder.name):
+                continue
+            trusted(folder, directory=True)
+            text = read(folder/"release.json")
+            if not text:
+                continue
+            record = json.loads(text)
+            check(record["Release"] == folder.name, "Release directory mismatch")
+            ids = set(record["Images"].values())
+            if project == root and folder.name not in protected and record.get("Status") != "pending":
+                files = owned_release_files(folder)
+                if files:
+                    obsolete[folder] = (files, ids)
+                    continue
+            keep.update(ids)
+    return keep, obsolete
+
+
+def transfer_leases(root):
+    refs = CHUNKS/".refs"
+    trusted(refs, directory=True)
+    if not refs.is_dir():
+        return set()
+    pinned = set()
+    for lease in refs.glob("lease-*"):
+        match = re.fullmatch(r"lease-([0-9a-f]{64})-([0-9a-f]{64})", lease.name)
+        if not match:
+            continue
+        trusted(lease)
+        if match[1] == digest(str(root)) or time.time() - lease.stat().st_mtime >= 86400:
+            lease.unlink()
+        else:
+            pinned.add("sha256:" + match[2])
+    return pinned
+
+
+def collect_chunks(keep, retired):
+    refs = CHUNKS/".refs"
+    trusted(refs, directory=True)
+    live, stale, expired = set(), set(), []
+    now = time.time()
+    if refs.is_dir():
+        for file in refs.iterdir():
+            if not CHUNK_ID.fullmatch(file.name):
+                continue
+            sums = json.loads(read(file))
+            check(isinstance(sums, list) and all(CHUNK_ID.fullmatch(s) for s in sums), "Invalid cache index")
+            image = "sha256:" + file.name
+            # An interrupted or concurrent upload has no release journal yet.
+            if image in keep or (image not in retired and now - file.stat().st_mtime < 86400):
+                live.update(sums)
+            else:
+                stale.update(sums)
+                expired.append(file)
+    freed = 0
+    for file in CHUNKS.iterdir():
+        if not CHUNK_ID.fullmatch(file.name) or file.name in live:
+            continue
+        trusted(file)
+        stat = file.stat()
+        # Pre-index installations get a grace period for untracked chunks.
+        if file.name in stale or now - stat.st_mtime >= 7 * 86400:
+            file.unlink()
+            freed += stat.st_size
+    for file in expired:
+        file.unlink()
+    return freed
+
+
+def cleanup_verified(root):
+    # The caller owns the project lock. Never invalidate a successful activation
+    # because housekeeping failed or another project is currently busy.
+    try:
+        images = root/"images"
+        active = json.loads(read(images/"active.json"))
+        if active.get("Health") != "passed" or (images/"pending.json").exists():
+            return
+        trusted(CHUNKS.parent, directory=True)
+        trusted(CHUNKS, directory=True)
+        CHUNKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with lock(CHUNKS):
+            keep, obsolete = retained_images(root, active)
+            leased = transfer_leases(root) - keep
+            keep.update(leased)
+            retired = {i for _, ids in obsolete.values() for i in ids if IMAGE_ID.fullmatch(i)} - keep
+            freed = collect_chunks(keep, retired)
+            removed = 0
+            deferred = leased
+            for image in sorted(retired):
+                tag = runtime_tag(image)
+                if docker("image", "inspect", "-f", "{{.Id}}", tag, optional=True) == image:
+                    if docker("image", "rm", tag, optional=True):
+                        removed += 1
+                    else:
+                        deferred.add(image)
+            pruned = 0
+            for folder, (files, ids) in obsolete.items():
+                if ids & deferred:
+                    continue
+                for file in sorted(files, key=lambda f: f.name == "release.json"):
+                    file.unlink()
+                folder.rmdir()
+                pruned += 1
+            progress(f"Cleanup: {pruned} releases, {removed} runtime tags, {freed} cache bytes reclaimed")
+    except Exception:
+        progress("Cleanup incomplete; verified deployment preserved")
+
+
 def transfer(root, req, stream):
     art = req["Upload"]
     parts = art["Chunks"]
@@ -498,6 +652,7 @@ def transfer(root, req, stream):
     trusted(CHUNKS, directory=True)
     CHUNKS.mkdir(mode=0o700, parents=True, exist_ok=True)
     if req["Action"] == "missing":
+        remember_transfer(root, art)
         if docker("image", "inspect", "-f", "{{.Id}}", art["ID"], optional=True) == art["ID"]:
             return dict(Loaded=True)
         missing = {p["Sum"]: p["Bytes"] for p in parts if chunk_data(p) is None}
@@ -726,9 +881,8 @@ def release_action(root, req):
             if r["Release"] in keep:
                 continue
             folder = stage_path(root, r["Release"])
-            owned = {"release.json", "manifest.json", "compose.yaml", "previous.json", "previous.yaml", "preview.yaml"}
-            files = list(folder.iterdir())
-            if any(f.name not in owned or f.is_symlink() or not f.is_file() for f in files):
+            files = owned_release_files(folder)
+            if not files:
                 continue
             report.append("Prune release " + r["Release"] + " · " + str(sum(f.stat().st_size for f in files)) + " bytes")
             if not dry:
@@ -785,6 +939,8 @@ def release_action(root, req):
     if action == "abort" and pending.get("Health") != "restoring":
         journal(root, pending, "aborted")
     pending_file.unlink(missing_ok=True)
+    if action == "resume":
+        cleanup_verified(root)
     return dict(Report=report)
 
 
@@ -1679,6 +1835,7 @@ def dispatch(req, stream):
                     for identity, port in req["Bindings"].items():
                         check(taken.get(port) in (None, identity), "Port changed; replan " + port)
                 activate(root, req)
+            cleanup_verified(root)
         else:
             raise Failure("Unknown operation")
         return {}

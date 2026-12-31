@@ -61,3 +61,11 @@ Custom commands run via the service shell before activation. Write backups to du
 The migration ledger fingerprints configuration and captured files under paths, or all captured files if omitted. Include every migration input. Previously applied fingerprints are skipped even with `--force`. Keep scripts idempotent and safe alongside existing writers. Set backward_compatible only when the old application can use the migrated database.
 
 For a schema reversal, verify the backup and review `glx rollback api --migration-rollback --dry-run`. Only the immediate previous release and matching recorded rollback command qualify. Applying requires separate interactive approval even with `--yes`. Automatic rollback never executes a database reversal.
+
+## Automatic cleanup
+
+From v1.10.0, a successful deployment or recovery resume runs server cleanup after health verification and activation. The project keeps the active release and its immediate predecessor for rollback. Older managed release directories are removed, so export any history you need before upgrading. Directories with unexpected files are left alone. Failed deployments and pending activation do not trigger cleanup.
+
+GLX tracks which compressed chunks belong to each image. Chunks shared by retained images stay reusable regardless of age. Other projects' journals and pending images also protect their content. Transfers reserve their image for 24 hours across SSH connections. Unindexed legacy chunks age out after seven days, so the first few deployments after an upgrade may transfer more data. A deployment that skips image transfer cannot reconstruct a missing index.
+
+Only matching obsolete `glx-runtime:<digest>` tags are removed, without force. Docker may keep shared layers and images with other references. Cleanup leaves databases, volumes, backups, secrets, certificates, migration ledgers and local build caches alone. A busy cache or failed cleanup does not undo a verified release. The next successful deployment retries housekeeping.
